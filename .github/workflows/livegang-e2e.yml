@@ -166,6 +166,10 @@ jobs:
         if: steps.scope.outputs.profile != 'LOW'
         run: npm run test:sales:final
 
+      - name: Registered department, subagent and receiver-bound CRM access
+        if: steps.scope.outputs.profile != 'LOW'
+        run: npm run test:crm-autonomous-access
+
       - name: G08 Evelyn contract, fail-closed consumer and Preview boundaries
         if: steps.scope.outputs.profile != 'LOW'
         run: npm run test:g08
