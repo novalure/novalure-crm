@@ -52,3 +52,18 @@ textarea::placeholder{color:#747f8d;opacity:1}
 .panel{width:100%;height:min(600px,82dvh);max-height:calc(100dvh - max(10px,env(safe-area-inset-bottom)) - 10px - var(--novalure-bottom-offset,0px))}
 }
 @media(prefers-reduced-motion:reduce){*{scroll-behavior:auto}.typing-dots span{animation:none;opacity:.65}}
+.customer-actions:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.75rem;
+  padding: 0 1rem 0.75rem;
+}
+.customer-actions a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  color: #184c73;
+  font-size: 0.875rem;
+  text-decoration: underline;
+}
+.customer-actions a:focus-visible { outline: 2px solid #184c73; outline-offset: 2px; }

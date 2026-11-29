@@ -16,6 +16,8 @@ import {
   observeExternalSuccess,
   readBoundedJsonObject,
 } from "@/lib/external-api-response";
+import { withTenantTransaction } from "@/lib/db/tenant-client";
+import { resolveWebsiteChatActions, storedWebsiteChatActions } from "@/lib/integrations/website-chat-actions";
 
 export async function POST(request: Request) {
   const context = { correlationId: createCorrelationId(), operation: "chat.start", startedAt: Date.now() };
@@ -51,8 +53,31 @@ export async function POST(request: Request) {
       origin,
       publicSiteKey,
     });
+    let customerActions;
+    const configuredActions = storedWebsiteChatActions(resolution.configuration);
+    if (session.mode === "real_customer" && session.status === "active" && resolution.integrationType === "website_chat"
+      && (configuredActions.enquiry || configuredActions.booking)) {
+      try {
+        customerActions = await withTenantTransaction({ actorId: resolution.publicActorId, workspaceId: resolution.workspaceId }, async tx => {
+          const current = await tx.queryOne<{ configuration: Record<string, unknown> }>(
+            `select configuration from public.external_integrations where id=$1::uuid and workspace_id=$2::uuid
+              and project_id is not distinct from $3::uuid and integration_type='website_chat' and status='active'
+              and mode='real_customer' and $4=any(allowed_origins) and 'chat.start'=any(capabilities)`,
+            [resolution.integrationId, resolution.workspaceId, resolution.projectId, origin]);
+          if (!current) return;
+          const configured = storedWebsiteChatActions(current.configuration);
+          const formId = current.configuration.chatEnquiryFormId;
+          const { enquiry, booking } = await resolveWebsiteChatActions(tx, resolution,
+            { ...configured, enquiry: typeof formId === "string" ? configured.enquiry : null },
+            typeof formId === "string" ? formId : undefined);
+          return { enquiry, booking };
+        });
+      } catch {
+        // The existing chat remains usable when an optional publishing dependency is unavailable.
+      }
+    }
     observeExternalSuccess({ ...context, status: 201 });
-    return externalJson(origin, session, { correlationId: context.correlationId, status: 201 });
+    return externalJson(origin, { ...session, ...(customerActions ? { customerActions } : {}) }, { correlationId: context.correlationId, status: 201 });
   } catch (error) {
     return externalFailure(error, origin, context);
   }

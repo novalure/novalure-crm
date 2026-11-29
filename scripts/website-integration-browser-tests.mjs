@@ -214,6 +214,8 @@ try {
     await expect(assistantSelect(form)).toHaveValue(ids.bot);
     await expect(form.getByRole("combobox", { name: "Language", exact: true })).toHaveValue("de");
     await expect(form.getByRole("combobox", { name: "Position", exact: true })).toHaveValue("bottom_left");
+    const enquiry = form.getByRole("textbox", { name: /^Published CRM enquiry form link/u });
+    await enquiry.fill("/forms/synthetic-workspace/contact");
     await form.getByRole("textbox", { name: "Company name", exact: true }).fill("SYNTHETIC edited website");
     await form.getByRole("button", { name: "Save connection", exact: true }).click();
     await expect(form).toHaveCount(0);
@@ -223,10 +225,12 @@ try {
     assert.deepEqual(state.calls[1].body, {
       integrationId: ids.integration, expectedUpdatedAt: initialTimestamp, status: "test", knowledgeAssistantId: ids.bot,
       allowedOrigins: ["https://synthetic.invalid", "https://www.synthetic.invalid"], mode: "training",
+      customerActions: { enquiry: "/forms/synthetic-workspace/contact" },
       widget: { ...state.calls[0].body.widget, brandName: "SYNTHETIC edited website" },
     });
 
     await card(page, "SYNTHETIC edited website").getByRole("button", { name: "Edit connection", exact: true }).click();
+    await expect(enquiry).toHaveValue("/forms/synthetic-workspace/contact");
     await form.getByRole("textbox", { name: "Company name", exact: true }).fill("SYNTHETIC unsaved draft");
     await form.getByRole("textbox", { name: "Greeting", exact: true }).fill("SYNTHETIC unsaved greeting");
     await page.evaluate(() => window.syntheticWebsiteUi.conflictNext());

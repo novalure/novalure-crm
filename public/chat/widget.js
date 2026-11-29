@@ -20,6 +20,11 @@
     de: "KI-Antworten können Fehler enthalten; prüfe die angegebenen Quellen.",
     es: "Las respuestas de IA pueden contener errores; consulta las fuentes indicadas.",
   };
+  const actionLabels = {
+    en: { enquiry: "Send an enquiry", booking: "Book an appointment" },
+    de: { enquiry: "Anfrage senden", booking: "Termin buchen" },
+    es: { enquiry: "Enviar una consulta", booking: "Reservar una cita" },
+  };
   let words = translations[language];
   // Explicit embed values customize this website's presentation over the server
   // defaults. They never enter API requests or change the server's session,
@@ -156,7 +161,26 @@
   }
   form.setAttribute("aria-busy", "false");
   form.append(label, composerField, privacy);
-  panel.append(heading, mode, log, typing, form);
+  const customerActions = element("div", "", "customer-actions");
+  customerActions.hidden = true;
+  let actionLinks = [];
+  function renderCustomerActions(actions) {
+    actionLinks = [];
+    for (const kind of ["enquiry", "booking"]) {
+      const path = actions?.[kind];
+      const pattern = kind === "enquiry"
+        ? /^\/forms\/[A-Za-z0-9_-]{1,160}\/[A-Za-z0-9_-]{1,160}$/
+        : /^\/appointments\/[a-z0-9][a-z0-9-]{10,79}$/;
+      if (typeof path !== "string" || path !== path.trim() || !pattern.test(path)) continue;
+      const link = element("a", actionLabels[language][kind]);
+      link.href = apiOrigin + path;
+      link.referrerPolicy = "no-referrer";
+      actionLinks.push(link);
+    }
+    customerActions.replaceChildren(...actionLinks);
+    customerActions.hidden = !actionLinks.length;
+  }
+  panel.append(heading, mode, log, typing, form, customerActions);
   shadow.append(stylesheet, launcher, panel);
   (document.body || document.documentElement).append(host);
   // Tokens never enter attributes, globals, storage, cookies or URLs.
@@ -236,7 +260,7 @@
   panel.addEventListener("keydown", event => {
     if (event.key === "Escape") { event.preventDefault(); hide(); }
     if (event.key === "Tab") {
-      const focusable = [close, input, send, ...(privacyLink ? [privacyLink] : [])].filter(node => !node.disabled);
+      const focusable = [close, input, send, ...(privacyLink ? [privacyLink] : []), ...actionLinks].filter(node => !node.disabled);
       const first = focusable[0], last = focusable[focusable.length - 1];
       if (event.shiftKey && shadow.activeElement === first) { event.preventDefault(); last.focus(); }
       else if (!event.shiftKey && shadow.activeElement === last) { event.preventDefault(); first.focus(); }
@@ -273,12 +297,13 @@
         // by the website. Presentation never selects the server-side assistant.
         applyWidget(started.widget);
         mode.textContent = started.mode === "training" ? words.training : "";
+        renderCustomerActions(started.mode === "real_customer" ? started.customerActions : null);
       }
       const answer = await post("answers", { sessionId: session.id, message: question }, { "x-novalure-session-token": session.token });
       if (answer.contractVersion !== "website-answer-v1" || !["grounded", "insufficient_knowledge", "temporarily_unavailable"].includes(answer.answerStatus) || typeof answer.answer !== "string" || !Array.isArray(answer.citations)) throw new Error("invalid_answer");
       message(answer.answer, false, answer.answerStatus === "grounded" ? answer.citations : []);
     } catch (error) {
-      if ([403, 404].includes(error.status)) session = null;
+      if ([403, 404].includes(error.status)) { session = null; renderCustomerActions(null); }
       message(error.status === 429 ? words.limited : [403, 404].includes(error.status) ? words.denied : words.error);
     } finally {
       pending = false;
