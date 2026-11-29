@@ -18,6 +18,7 @@ function browser({ language = "en", siteKey = key, src = "https://crm.example.in
     getAttribute(name) { return this.attributes[name] ?? null; }
     removeAttribute(name) { delete this.attributes[name]; }
     append(...items) { for (const item of items) { if (item.parent) item.remove(); item.parent = this; this.children.push(item); } }
+    replaceChildren(...items) { for (const child of this.children.slice()) child.remove(); this.append(...items); }
     attachShadow() { const root = new Node("shadow"); root.shadowRoot = root; this.shadow = root; return root; }
     addEventListener(name, handler) { this.listeners[name] = handler; }
     root() { return this.parent ? this.parent.root() : this; }
@@ -46,6 +47,33 @@ function browser({ language = "en", siteKey = key, src = "https://crm.example.in
 const started = { body: { sessionId: "11111111-1111-4111-8111-111111111111", sessionToken: "opaque_session_token_12345678901234567890", status: "active", mode: "training", widget: { assistantName: "<img onerror=alert(1)>" } } };
 const answered = { body: { contractVersion: "website-answer-v1", answerStatus: "grounded", answer: "<script>alert(1)</script> Approved answer", citations: [{ title: "<img src=x onerror=alert(1)>", sourceId: "source", versionId: "version" }] } };
 const submit = async state => { state.find("textarea").value = "What does the website cost?"; await state.find("form").listeners.submit({ preventDefault() {} }); };
+test("live widget links open only server-approved CRM routes and a revoked session removes them", async () => {
+  const customerActions = { enquiry: "/forms/tenant-key/test-contact", booking: "/appointments/bk-test-012345" };
+  const state = browser({ responses: [{ body: { ...started.body, mode: "real_customer", customerActions } }, answered, { status: 403 }] });
+  assert.equal(state.byClass("customer-actions").hidden, true);
+  await submit(state);
+  const controls = state.byClass("customer-actions");
+  assert.equal(controls.hidden, false);
+  assert.deepEqual(controls.children.map(link => [link.textContent, link.href, link.referrerPolicy]), [
+    ["Send an enquiry", "https://crm.example.invalid/forms/tenant-key/test-contact", "no-referrer"],
+    ["Book an appointment", "https://crm.example.invalid/appointments/bk-test-012345", "no-referrer"],
+  ]);
+  assert.equal(state.requests.length, 2, "rendering a link does not submit an enquiry or reserve a slot");
+  await submit(state);
+  assert.equal(controls.hidden, true);
+  assert.equal(controls.children.length, 0);
+});
+
+test("training and untrusted handoff paths cannot advertise a live action", async () => {
+  for (const [mode, customerActions] of [
+    ["training", { enquiry: "/forms/tenant-key/test-contact", booking: "/appointments/bk-test-012345" }],
+    ["real_customer", { enquiry: "//unrelated.invalid/forms/tenant-key/test-contact", booking: "/appointments/bk-test-012345?session=private" }],
+  ]) {
+    const state = browser({ responses: [{ body: { ...started.body, mode, customerActions } }, answered] });
+    await submit(state);
+    assert.equal(state.byClass("customer-actions").hidden, true);
+  }
+});
 test("optional operational reason preserves website-answer-v1 rendering and never invents citations", async () => {
   const state = browser({ responses: [started, { body: { contractVersion: "website-answer-v1", answerStatus: "temporarily_unavailable", operationalReason: "budget_limit", answer: "The answer allowance is currently exhausted. Please contact the team directly.", citations: [] } }] });
   state.byClass("launcher").listeners.click(); await submit(state);

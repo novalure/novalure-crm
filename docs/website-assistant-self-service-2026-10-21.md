@@ -57,6 +57,15 @@ Bei einer kundenseitigen Content Security Policy müssen `script-src`, `style-sr
 
 ## Lokale Nachweise
 
+### Optionale Anfrage und Terminbuchung im Kundenbetrieb
+
+In der Website-Verbindung können berechtigte Benutzer zusätzlich einen bereits veröffentlichten Anfrage- und Buchungslink aus dem CRM hinterlegen. Neue Website-Verbindungen beginnen weiterhin im Training. Erst im Status **Aktiv** und im Modus **Kundenbetrieb** liefert der Server die verfügbaren Aktionen mit der regulären Chat-Sitzung aus. Vor der ersten Frage erfolgt weiterhin kein neuer Sitzungsaufruf.
+
+- **Anfrage senden** öffnet das bestehende veröffentlichte Lead-Formular desselben Mandanten und Projekts. Es wird die gespeicherte Formularidentität erneut geprüft. Formulare mit automatischer Folge-E-Mail bzw. Newsletter-Aktion sind für diese Verknüpfung nicht zugelassen. Der Besucher gibt die Daten auf der Formularseite selbst ein und löst den vorhandenen CRM-Eingang aus.
+- **Termin buchen** öffnet die bestehende, für den Link-Kanal veröffentlichte Terminbuchung desselben Mandanten. Die Buchungsseite prüft Zeiten und verlangt eine ausdrückliche Bestätigung. Die Chat-Verbindung veröffentlicht weder einen Kalender noch aktiviert sie Anbieterrechte.
+
+Die Schaltflächen übergeben keine Chat-Nachrichten, Kontaktdaten oder Sitzungsdaten. Die Links werden im Browser gegen die exakten CRM-Pfadformen geprüft. Das Deaktivieren der Chat-Verbindung schaltet eine unabhängig veröffentlichte Formular- oder Buchungsseite nicht ab. Normale Lead-Ereignisse verbleiben im bestehenden CRM-Eingang; dieser Änderungsschritt aktiviert keine neue autonome Verarbeitung und nimmt keine A1-/Department-Anbindung vor.
+
 Die Regressionen laufen ausschließlich mit synthetischen Daten und normaler, RLS-gebundener Laufzeitrolle auf isoliertem PostgreSQL. Modelltests verwenden den offiziellen AI-SDK-Mock und verursachen keine echten Providerkosten.
 
 - Branchen-/Knowledge-Runtime-Regressionen: 59 erfolgreich, keine übersprungen.

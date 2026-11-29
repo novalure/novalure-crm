@@ -6,6 +6,7 @@ import { createPublicSiteKey, normalizeExternalOrigin, type ExternalIntegrationM
 import { KnowledgeCenterError, knowledgeId, knowledgeText } from "@/lib/knowledge-center/policy";
 import { knowledgeInternals } from "@/lib/knowledge-center/repository";
 import { hasProductCapability } from "@/lib/product-model";
+import { normalizeWebsiteChatAction, resolveWebsiteChatActions, storedWebsiteChatActions, type WebsiteChatActions } from "./website-chat-actions";
 
 const chatCapabilities = ["chat.start", "chat.context", "chat.message"] as const;
 const statuses = ["test", "active", "disabled", "revoked"] as const;
@@ -20,9 +21,10 @@ type IntegrationRow = {
 };
 export type ManagedWebsiteIntegration = Omit<IntegrationRow, "configuration"> & {
   knowledgeAssistantId: string | null; readiness: WebsiteIntegrationReadiness;
+  customerActions?: WebsiteChatActions;
 };
-export const websiteIntegrationCreateFields = ["projectId", "knowledgeAssistantId", "allowedOrigins", "mode", "widget", "integrationType", "capabilities", "formId"] as const;
-export const websiteIntegrationUpdateFields = ["integrationId", "expectedUpdatedAt", "knowledgeAssistantId", "allowedOrigins", "mode", "status", "widget"] as const;
+export const websiteIntegrationCreateFields = ["projectId", "knowledgeAssistantId", "allowedOrigins", "mode", "widget", "integrationType", "capabilities", "formId", "customerActions"] as const;
+export const websiteIntegrationUpdateFields = ["integrationId", "expectedUpdatedAt", "knowledgeAssistantId", "allowedOrigins", "mode", "status", "widget", "customerActions"] as const;
 const widgetFields = ["brandName", "assistantName", "assistantAvatarReference", "primaryColor", "widgetPosition", "language", "welcomeMessage"] as const;
 
 function fail(code: string, message: string, status = 400): never { throw new KnowledgeCenterError(code, message, status); }
@@ -82,6 +84,39 @@ function defaultWidget(session: AppSession): Widget {
     primaryColor: "#111827", widgetPosition: "bottom_right", language: "de", welcomeMessage: "Wie kann ich Ihnen helfen?",
     enabledCapabilities: [], chatEnabled: false, leadCaptureEnabled: false, calendarEnabled: false, propertySearchEnabled: false };
 }
+async function setCustomerActions(tx: TenantTransaction, session: AppSession, row: IntegrationRow, input: unknown) {
+  if (input === undefined) return;
+  if (!input || typeof input !== "object" || Array.isArray(input) || row.integrationType !== "website_chat")
+    fail("VALIDATION_ERROR", "Ungültige Website-Chat-Aktionen.");
+  const values = input as Record<string, unknown>;
+  fields(values, ["enquiry", "booking"]);
+  const current = storedWebsiteChatActions(row.configuration);
+  const next = { ...current };
+  for (const kind of ["enquiry", "booking"] as const) {
+    const value = values[kind];
+    if (value === undefined) continue;
+    const path = value === null ? null : normalizeWebsiteChatAction(value, kind);
+    if (value !== null && !path) fail("VALIDATION_ERROR", "Bitte einen veröffentlichten Novalure-CRM-Link eingeben.");
+    if (path === current[kind]) continue;
+    authorize(session, true, true);
+    if (path && (kind === "enquiry" ? !hasProductCapability(session.productRole, "funnels:publish") :
+      !hasProductCapability(session.productRole, "calendar:manage") || !hasProductCapability(session.productRole, "workspace:admin")))
+      fail("FORBIDDEN", "Für diese Verknüpfung fehlen die Veröffentlichungsrechte.", 403);
+    next[kind] = path;
+  }
+  if (next.enquiry === current.enquiry && next.booking === current.booking) return;
+  const pending = { enquiry: next.enquiry !== current.enquiry ? next.enquiry : null,
+    booking: next.booking !== current.booking ? next.booking : null };
+  if (pending.enquiry || pending.booking) {
+    const resolved = await resolveWebsiteChatActions(tx, { workspaceId: session.workspaceId, projectId: row.projectId }, pending);
+    if (resolved.enquiry !== pending.enquiry || resolved.booking !== pending.booking)
+      fail("PUBLISHED_ACTION_REQUIRED", "Der Link ist nicht veröffentlicht oder gehört nicht zu dieser Website-Verbindung.", 409);
+    if (pending.enquiry && resolved.enquiryFormId) row.configuration.chatEnquiryFormId = resolved.enquiryFormId;
+  }
+  if (next.enquiry) row.configuration.chatEnquiryPath = next.enquiry;
+  else { delete row.configuration.chatEnquiryPath; delete row.configuration.chatEnquiryFormId; }
+  if (next.booking) row.configuration.chatBookingPath = next.booking; else delete row.configuration.chatBookingPath;
+}
 const rowSelect = `select i.id,i.public_site_key as "publicSiteKey",i.project_id as "projectId",i.form_id as "formId",
   i.integration_type as "integrationType",i.status,i.mode,i.allowed_origins as "allowedOrigins",i.capabilities,i.configuration,i.updated_at::text as "updatedAt",
   case when w.integration_id is null then '{}'::jsonb else jsonb_build_object(
@@ -140,7 +175,8 @@ async function present(tx: TenantTransaction, session: AppSession, row: Integrat
     readiness = { ready: false, code: error.code, message: error.message, publishedSources: 0 };
   }
   const { configuration, ...safe } = row;
-  return { ...safe, knowledgeAssistantId: typeof configuration.knowledgeAssistantId === "string" ? configuration.knowledgeAssistantId : null, readiness };
+  return { ...safe, knowledgeAssistantId: typeof configuration.knowledgeAssistantId === "string" ? configuration.knowledgeAssistantId : null, readiness,
+    ...(row.integrationType === "website_chat" ? { customerActions: storedWebsiteChatActions(configuration) } : {}) };
 }
 async function saveWidget(tx: TenantTransaction, session: AppSession, row: IntegrationRow) {
   const w = row.widget;
@@ -175,7 +211,8 @@ function binding(row: IntegrationRow, assistantId: string | null) {
 }
 function auditState(row: IntegrationRow | null) {
   return row ? { projectId: row.projectId, knowledgeAssistantId: storedAssistant(row), status: row.status, mode: row.mode,
-    allowedOrigins: row.allowedOrigins, capabilities: row.capabilities, widget: row.widget } : null;
+    allowedOrigins: row.allowedOrigins, capabilities: row.capabilities, widget: row.widget,
+    ...(row.integrationType === "website_chat" ? { customerActions: storedWebsiteChatActions(row.configuration) } : {}) } : null;
 }
 async function audit(tx: TenantTransaction, session: AppSession, action: string, before: IntegrationRow | null, after: IntegrationRow) {
   await tx.execute(`insert into public.audit_logs(workspace_id,actor_user_id,project_id,action,entity_type,entity_id,before,after)
@@ -203,6 +240,7 @@ export async function createManagedWebsiteIntegration(session: AppSession, input
     if (projectId) await assertProjectGrant(tx, fresh, projectId, true);
     const row: IntegrationRow = { id: "", publicSiteKey: createPublicSiteKey(), projectId, formId: null, integrationType: "website_chat",
       status: "test", mode: integrationMode, allowedOrigins, capabilities: [], configuration: {}, updatedAt: "", widget: { ...defaultWidget(fresh), ...appearance } };
+    await setCustomerActions(tx, fresh, row, input.customerActions);
     binding(row, assistantId); await assertReady(tx, fresh, row);
     const created = await tx.queryOne<{ id: string }>(`insert into public.external_integrations(
       public_site_key,workspace_id,project_id,integration_type,status,mode,allowed_origins,capabilities,configuration,created_by)
@@ -233,6 +271,7 @@ export async function updateManagedWebsiteIntegration(session: AppSession, input
     const row: IntegrationRow = { ...previous, configuration: { ...previous.configuration }, capabilities: [...previous.capabilities],
       allowedOrigins: allowedOrigins ?? previous.allowedOrigins, mode: integrationMode ?? previous.mode, status: nextStatus ?? previous.status,
       widget: { ...defaultWidget(fresh), ...previous.widget, ...appearance } };
+    await setCustomerActions(tx, fresh, row, input.customerActions);
     if (assistantId !== undefined) { authorize(fresh, true, true); binding(row, assistantId); if (assistantId) await assistantScope(tx, fresh, row, true); }
     const runnable = row.status === "test" || row.status === "active";
     const chat = row.integrationType === "website_chat" || Boolean(storedAssistant(row)) || row.widget.chatEnabled === true || row.capabilities.some(value => (chatCapabilities as readonly string[]).includes(value));
