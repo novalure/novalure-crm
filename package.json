@@ -116,7 +116,9 @@
     "qa:booking:reminder-scheduler": "node scripts/qa-booking-reminder-scheduler.mjs",
     "test:knowledge-assistant-quota": "node --conditions=react-server --import tsx --test scripts/knowledge-connected-assistant-quota-tests.ts",
     "test:customer-onboarding": "node --conditions=react-server --import tsx --test scripts/customer-workspace-provisioning-tests.ts",
-    "test:website-self-service": "node --conditions=react-server --import tsx --test --test-concurrency=1 scripts/website-integration-management-tests.ts scripts/website-chat-tests.ts scripts/native-assistant-late-authority-tests.ts && node --import tsx --test scripts/website-integration-ui-tests.ts && node --test scripts/website-widget-tests.mjs && node scripts/website-integration-browser-tests.mjs"
+    "test:website-self-service": "node --conditions=react-server --import tsx --test --test-concurrency=1 scripts/website-integration-management-tests.ts scripts/website-chat-tests.ts scripts/native-assistant-late-authority-tests.ts && node --import tsx --test scripts/website-integration-ui-tests.ts && node --test scripts/website-widget-tests.mjs && node scripts/website-integration-browser-tests.mjs",
+    "test:crm-autonomous-access": "node --conditions=react-server --import tsx --test --test-concurrency=1 scripts/crm-autonomous-access-tests.ts scripts/crm-autonomous-personal-source-tests.ts scripts/crm-autonomous-nonexecution-tests.ts scripts/crm-autonomous-business-authority-tests.ts scripts/crm-autonomous-modules-tests.ts scripts/crm-autonomous-preview-tests.ts scripts/crm-autonomous-core-profile-tests.ts",
+    "test:crm-autonomous-nonexecution": "node --conditions=react-server --import tsx --test scripts/crm-autonomous-nonexecution-tests.ts"
   },
   "dependencies": {
     "@fontsource-variable/inter": "5.3.0",
