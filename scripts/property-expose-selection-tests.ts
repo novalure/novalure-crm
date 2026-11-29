@@ -1,6 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { PROPERTY_EXPOSE_MAX_IMAGES, selectPropertyExposePhotos, type PropertyExposeMediaChoice } from "../src/lib/property-expose";
+import { PROPERTY_EXPOSE_MAX_IMAGES, type PropertyExposeMediaChoice } from "../src/lib/property-expose";
+import { selectPropertyExposePhotos } from "../src/lib/property-expose-photo-selection";
 
 const photo = (id: string): PropertyExposeMediaChoice => ({ id, title: id, url: "", kind: "image", isCover: false });
 

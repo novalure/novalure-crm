@@ -30,6 +30,28 @@ test("protected, unknown and mixed functional changes retain the complete matrix
   assert.equal(classifyCiChange([], () => "").profile, "HIGH");
 });
 
+test("client-side photo selection and media labels select only their mapped checks", () => {
+  const selection = "src/lib/property-expose-photo-selection.ts";
+  const acceptance = "scripts/property-expose-selection-tests.ts";
+  const labels = "src/lib/property-presentation.ts";
+  const classify = (...paths) => classifyCiChange(paths.map((path) => regular(path)), () => "");
+  assert.deepEqual(classify(selection, "docs/user-guide.md").checks, ["expose_photo_selection"]);
+  assert.deepEqual(classify(labels).checks, ["property_presentation"]);
+  assert.deepEqual(classify(labels, selection).checks, ["expose_photo_selection", "property_presentation"]);
+  assert.equal(profile([selection, acceptance]), "HIGH");
+  assert.equal(profile([labels, "scripts/property-presentation-tests.ts"]), "HIGH");
+  for (const path of [
+    "src/components/property-expose-workspace.tsx",
+    "src/lib/property-expose.ts",
+    "src/lib/db/web-expose-repository.ts",
+    "src/app/api/crm/properties/expose/route.ts",
+    "src/app/expose/[token]/page.tsx",
+    "scripts/property-expose-db-tests.ts",
+    ".github/workflows/livegang-e2e.yml",
+  ]) assert.equal(profile([selection, path]), "HIGH", path);
+  assert.equal(classifyCiChange([regular(selection, "A")], () => "").profile, "HIGH");
+});
+
 test("removals, renames and nonregular Git modes cannot be classified as documentation-only", () => {
   for (const status of ["D", "R100", "C100", "T", "U"]) {
     assert.equal(classifyCiChange([regular("docs/user-guide.md", status)]).profile, "HIGH");
@@ -80,7 +102,7 @@ test("Git scope reads immutable blobs and a renamed Markdown file remains HIGH",
 });
 
 test("workflow retains required job names, trusted-base adoption and manual QA coverage", () => {
-  const workflow = readFileSync(new URL("../.github/workflows/livegang-e2e.yml", import.meta.url), "utf8");
+  const workflow = readFileSync(new URL("../.github/workflows/livegang-e2e.yml", import.meta.url), "utf8").replaceAll("\r\n", "\n");
   assert.match(workflow, /name: Lockfile, lint, typecheck, tests and build/u);
   assert.match(workflow, /name: Production dependency audit and SBOM/u);
   assert.match(workflow, /name: Manual trusted-candidate QA regression and tenant diagnostics/u);
@@ -90,8 +112,20 @@ test("workflow retains required job names, trusted-base adoption and manual QA c
   assert.match(workflow, /if \[\[ "\$CI_SCOPE_EVENT" == workflow_dispatch \]\]; then\n\s+echo "profile=HIGH"/u);
   assert.match(workflow, /Classifier absent from trusted base: retain complete coverage/u);
   const quality = workflow.split("  production-sca:")[0];
-  for (const name of ["Unit and component smoke tests", "Sales schema upgrade, rollback and native restore", "Production build", "Integrated Design C and Knowledge customer acceptance on isolated PostgreSQL"]) {
+  assert.match(quality, /LOW\|HIGH\) ;;/u);
+  assert.match(quality, /SCOPED\) \[\[ "\$EXPOSE_PHOTO_SELECTION" == true \|\| "\$PROPERTY_PRESENTATION" == true \]\]/u);
+  assert.match(quality, /Unrecognized coverage selection/u);
+  for (const name of ["Install dependencies from lockfile", "Lint without warnings", "Typecheck", "Production build"]) {
     assert.ok(quality.includes(`      - name: ${name}\n        if: steps.scope.outputs.profile != 'LOW'\n`), name);
+  }
+  for (const name of ["Unit and component smoke tests", "Sales schema upgrade, rollback and native restore", "Integrated Design C and Knowledge customer acceptance on isolated PostgreSQL"]) {
+    assert.ok(quality.includes(`      - name: ${name}\n        if: steps.scope.outputs.profile == 'HIGH'\n`), name);
+  }
+  for (const [name, output, script] of [
+    ["Exposé photo selection", "expose_photo_selection", "property-expose-selection-tests.ts"],
+    ["Property media labels", "property_presentation", "property-presentation-tests.ts"],
+  ]) {
+    assert.ok(quality.includes(`      - name: ${name}\n        if: steps.scope.outputs.profile == 'HIGH' || steps.scope.outputs.${output} == 'true'\n        run: node --import tsx --test scripts/${script}\n`), name);
   }
   const production = workflow.split("  production-sca:")[1].split("  qa-e2e:")[0];
   assert.match(production, /run: npm run security:production/u);
