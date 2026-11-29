@@ -212,8 +212,8 @@ export async function PATCH(request: Request) {
         select active_calendar_provider as "activeCalendarProvider",
           customer_type as "customerType", operating_model as "operatingModel",
           setup_state as "setupState", team_structure as "teamStructure"
-        from workspaces where id = $1 for no key update
-      `, [scope.workspaceId]);
+        from public.crm_lock_workspace_setup($1::uuid, $2::uuid)
+      `, [auth.session.authSessionId ?? null, auth.session.authIdentityId ?? null]);
 
       return runWithTenantTransaction(scope, transaction, () => withCrmRead(auth.session, async (tx, session) => {
         if (!session.permissions.includes("crm:write") || !hasProductCapability(session.productRole, "settings:manage")) {
@@ -239,30 +239,22 @@ export async function PATCH(request: Request) {
 
         const row = await tx.queryOne<WorkspaceSetupRow & { id: string; name: string }>(
           `
-            update workspaces
-            set
-              operating_model = $2,
-              customer_type = $3,
-              team_structure = $4,
-              active_calendar_provider = $5,
-              setup_state = coalesce(setup_state, '{}'::jsonb) || $6::jsonb,
-              updated_at = now()
-            where id = $1
-            returning id, name,
+            select id, name,
               active_calendar_provider as "activeCalendarProvider",
               customer_type as "customerType", operating_model as "operatingModel",
               setup_state as "setupState", team_structure as "teamStructure"
+            from public.crm_update_workspace_setup($1::uuid, $2::uuid, $3::jsonb, $4::jsonb)
           `,
           [
-            session.workspaceId,
-            operatingModel,
-            customerType,
-            teamStructure,
-            activeCalendarProvider,
+            session.authSessionId ?? null,
+            session.authIdentityId ?? null,
+            JSON.stringify(before),
             JSON.stringify({
-              ...setupState,
-              lastConfiguredAt: new Date().toISOString(),
-              updatedByUserId: session.userId,
+              operatingModel,
+              customerType,
+              teamStructure,
+              activeCalendarProvider,
+              setupState,
             }),
           ],
         );
@@ -299,6 +291,9 @@ export async function PATCH(request: Request) {
       }));
     });
   } catch (error) {
+    if (error && typeof error === "object" && "code" in error && error.code === "40001") {
+      return Response.json({ error: "Workspace settings changed", code: "WORKSPACE_SETUP_CONFLICT" }, { status: 409 });
+    }
     return crmCommandErrorResponse(error);
   }
 }

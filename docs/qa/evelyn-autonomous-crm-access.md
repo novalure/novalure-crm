@@ -419,3 +419,40 @@ runs `scripts/crm-autonomous-paired-client-tests.mts`. These are local integrati
 results. Live provider identity, protected key custody, real registrations,
 deployment, post-deployment readback and all eight exact-target production gates
 must be evidenced separately before claiming production completion.
+
+### Workspace setup runtime capability
+
+`migrations/staged/workspace_setup_runtime.sql` is a separate additive manual
+stage after the existing eight ordered Production stages. Their bytes and the
+separate LongFog QA9/QA10 stages stay unchanged. It is not selected by the
+historical numbered migration runner. Install it transactionally through the
+existing protected operator as `crm_autonomous_metadata_owner`, with its existing
+authentication-metadata read/row-lock rights and bounded schema-create lease.
+The installer checks that this owner is NOLOGIN, non-superuser, non-BYPASS and
+outside runtime membership. It does not change owners, RLS, role membership or
+table privileges, and does not seed data. The native `workspaces` table currently
+has RLS/forced-RLS disabled; runtime receives no workspace column UPDATE grant.
+
+Only the tenant role receives EXECUTE on the two fixed-search-path functions.
+`crm_lock_workspace_setup(session, identity)` locks the GUC-bound workspace before
+the existing membership kernel takes SHARE locks. It verifies the actual active
+target member, central identity and finite unrevoked MFA-verified stored session.
+A scoped session retains its real origin: a different origin member must still
+be active and have both managed-service and internal capabilities. The settings
+role ceiling is exactly `platform_admin`, `novalureAdmin`, `novalure_onboarding`,
+`novalure_customer_success`, `customer_owner`, `workspace_admin`, with technical
+role owner/admin/agent. Next internal customer/model values require the first
+four roles. Session IDs come from the authenticated server session, never request
+JSON; no header/demo/service identity substitutes for a stored session here.
+
+`crm_update_workspace_setup(session, identity, expected, next)` repeats that
+authorization under the same locks, validates the complete expected snapshot
+and enums, and updates only the six existing setup columns. Setup-state merge
+is preserved; actor and UTC configuration time are set by the server. PATCH keeps
+its existing per-field 409 conflict contract, `withCrmRead`, response projection
+and same-transaction audit/readback. An audit failure rolls back the update.
+The existing isolated workspace-settings route suite installs this real SQL
+under the safe metadata owner, without the former ad-hoc runtime UPDATE grant.
+Native installation, exact-build authenticated saves/GET/reload and the affected
+browser cases still require their actual target-bound evidence; local route
+tests alone do not close the hosted UI cases.

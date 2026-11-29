@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { test } from "node:test";
+import { readFile } from "node:fs/promises";
 import { applySalesSchema, startLocalSalesDb } from "./lib/local-sales-db.mjs";
 import { seedSalesBrowser } from "./lib/sales-browser-fixture.mjs";
 import { createCsrfToken } from "../src/lib/security/csrf-core";
 import { closeLocalTestPool } from "../src/lib/db/local-test-transport";
 import { countActiveWorkspaceProjects } from "../src/lib/crm-presentation-data";
+import { withTenantTransaction } from "../src/lib/db/tenant-client";
+import { hasProductCapability, productRoles } from "../src/lib/product-model";
 import { GET as getCrmCore } from "../src/app/api/crm/core/route";
 import { GET, POST, PATCH } from "../src/app/api/workspaces/route";
 
@@ -18,10 +21,24 @@ test("workspace settings commit with their audit and fail atomically", { timeout
   try {
     await applySalesSchema(db);
     const fixture = await seedSalesBrowser(db);
-    // The historical sales fixture grants bootstrap SELECT only. Reproduce the
-    // existing production workspace UPDATE permission observed by the live PATCH;
-    // audit policies and all append-only protections stay unchanged.
-    await db.admin.query(`grant update(operating_model,customer_type,team_structure,active_calendar_provider,setup_state,updated_at) on workspaces to ${db.role}`);
+    // Reproduce the actual native profile: the metadata owner owns the two
+    // non-RLS bootstrap tables; runtime has no workspace UPDATE column grant.
+    await db.admin.query(`create role crm_autonomous_metadata_owner nologin noinherit nosuperuser nobypassrls nocreatedb nocreaterole noreplication;
+      alter table workspaces owner to crm_autonomous_metadata_owner;
+      alter table workspace_users owner to crm_autonomous_metadata_owner;
+      grant usage,create on schema public to crm_autonomous_metadata_owner;
+      grant select(id,auth_identity_id,workspace_user_id,workspace_id,mfa_verified_at,revoked_at,expires_at),update(last_seen_at) on auth_sessions to crm_autonomous_metadata_owner;
+      grant select(id,credential_state,disabled_at),update(updated_at) on auth_identities to crm_autonomous_metadata_owner`);
+    const installer = await db.admin.connect();
+    try {
+      await installer.query("begin; set local role crm_autonomous_metadata_owner");
+      await installer.query(await readFile("migrations/staged/workspace_setup_runtime.sql", "utf8"));
+      await installer.query("commit");
+    } catch (error) {
+      await installer.query("rollback");
+      throw error;
+    } finally { installer.release(); }
+    await db.admin.query("revoke create on schema public from crm_autonomous_metadata_owner");
     // Match the membership mutation columns used by the authenticated QA runtime.
     await db.admin.query(`grant update(role,status,product_role,updated_at,password_hash) on workspace_users to ${db.role}`);
     await db.admin.query(`grant select on auth_password_reset_tokens to ${db.role}; grant insert, update(used_at,exchanged_at) on auth_password_reset_tokens to ${db.role}`);
@@ -35,7 +52,8 @@ test("workspace settings commit with their audit and fail atomically", { timeout
     });
     const cookie = "v2." + randomBytes(32).toString("base64url");
     await db.admin.query("update auth_identities set mfa_enabled_at=now(),mfa_secret_ciphertext='SYNTHETIC-NOT-A-REAL-SECRET' where id=$1", [fixture.authIdentityId]);
-    await db.admin.query("insert into auth_sessions(id,token_hash,auth_identity_id,workspace_user_id,workspace_id,mfa_verified_at,expires_at) values($1,$2,$3,$4,$5,now(),now()+interval '1 hour')", [randomUUID(), createHash("sha256").update(cookie).digest("hex"), fixture.authIdentityId, fixture.userId, fixture.workspaceId]);
+    const authSessionId = randomUUID();
+    await db.admin.query("insert into auth_sessions(id,token_hash,auth_identity_id,workspace_user_id,workspace_id,mfa_verified_at,expires_at) values($1,$2,$3,$4,$5,now(),now()+interval '1 hour')", [authSessionId, createHash("sha256").update(cookie).digest("hex"), fixture.authIdentityId, fixture.userId, fixture.workspaceId]);
     const request = (path: string, method: string, body: unknown, requestCookie = cookie) => new Request(origin + path, {
       method, headers: { "content-type": "application/json", cookie: "novalure_session=" + requestCookie,
         origin, "sec-fetch-site": "same-origin", "x-novalure-csrf-token": createCsrfToken({
@@ -54,6 +72,86 @@ test("workspace settings commit with their audit and fail atomically", { timeout
     const membership = (await db.admin.query("select id from workspace_users where workspace_id=$1 and auth_identity_id=$2", [workspaceId, fixture.authIdentityId])).rows[0].id;
     const saved = () => db.admin.query("select setup_state,operating_model,customer_type,team_structure,active_calendar_provider from workspaces where id=$1", [workspaceId]).then(result => result.rows[0]);
     const originBefore = (await db.admin.query("select setup_state from workspaces where id=$1", [fixture.workspaceId])).rows[0];
+    const setupAuditCount = () => db.admin.query("select count(*)::int as n from audit_logs where workspace_id=$1 and action='workspace.setup_updated'", [workspaceId]).then(result => result.rows[0].n);
+    const callLock = (sessionId: string | null = authSessionId, identityId: string | null = fixture.authIdentityId, actorId = membership, tenantId = workspaceId) =>
+      withTenantTransaction({ actorId, workspaceId: tenantId }, tx => tx.query("select * from public.crm_lock_workspace_setup($1::uuid,$2::uuid)", [sessionId, identityId]));
+
+    await t.test("safe definer owner and narrow EXECUTE preserve native runtime denial and RLS profile", async () => {
+      for (const role of [db.role, "novalure_app", "novalure_tenant_app"]) {
+        const acl = await db.admin.query(`select bool_or(has_column_privilege($1,'workspaces',c,'UPDATE')) as writable
+          from unnest(array['operating_model','customer_type','team_structure','active_calendar_provider','setup_state','updated_at']) c`, [role]);
+        assert.equal(acl.rows[0].writable, false, role);
+      }
+      const owner = (await db.admin.query(`select r.rolname,r.rolcanlogin,r.rolsuper,r.rolbypassrls,
+        r.rolcreatedb,r.rolcreaterole,r.rolreplication,c.relrowsecurity,c.relforcerowsecurity
+        from pg_class c join pg_roles r on r.oid=c.relowner where c.oid='workspaces'::regclass`)).rows[0];
+      assert.deepEqual(owner, { rolname: "crm_autonomous_metadata_owner", rolcanlogin: false, rolsuper: false,
+        rolbypassrls: false, rolcreatedb: false, rolcreaterole: false, rolreplication: false, relrowsecurity: false, relforcerowsecurity: false });
+      assert.equal((await db.admin.query("select has_function_privilege('novalure_app','crm_update_workspace_setup(uuid,uuid,jsonb,jsonb)','EXECUTE') as allowed")).rows[0].allowed, false);
+      await assert.rejects(withTenantTransaction({ actorId: membership, workspaceId }, tx => tx.query("select id from workspaces where id=$1 for no key update", [workspaceId])), { code: "42501" });
+      await assert.rejects(withTenantTransaction({ actorId: membership, workspaceId }, tx => tx.query("update workspaces set team_structure='small_team' where id=$1", [workspaceId])), { code: "42501" });
+      assert.equal((await callLock()).length, 1);
+    });
+
+    await t.test("the SQL membership ceiling matches settings capabilities and excludes assistant", async () => {
+      const before = await saved(), audits = await setupAuditCount();
+      try {
+        for (const productRole of productRoles) {
+          await db.admin.query("update workspace_users set role='agent',product_role=$2 where id=$1", [membership, productRole]);
+          if (hasProductCapability(productRole, "settings:manage")) assert.equal((await callLock()).length, 1, productRole);
+          else await assert.rejects(callLock(), { code: "42501" }, productRole);
+        }
+        await db.admin.query("update workspace_users set role='assistant',product_role='workspace_admin' where id=$1", [membership]);
+        await assert.rejects(callLock(), { code: "42501" });
+      } finally { await db.admin.query("update workspace_users set role='admin',product_role='workspace_admin' where id=$1", [membership]); }
+      assert.deepEqual(await saved(), before);
+      assert.equal(await setupAuditCount(), audits);
+    });
+
+    await t.test("SQL CAS, value and internal-role guards reject effects independently of JSON authority claims", async () => {
+      const before = await saved(), audits = await setupAuditCount();
+      const expected = { activeCalendarProvider: before.active_calendar_provider, customerType: before.customer_type,
+        operatingModel: before.operating_model, setupState: before.setup_state, teamStructure: before.team_structure };
+      const next = { ...expected, setupState: {}, teamStructure: "small_team" };
+      const update = (prior: unknown, desired: unknown) => withTenantTransaction({ actorId: membership, workspaceId }, tx =>
+        tx.query("select * from public.crm_update_workspace_setup($1::uuid,$2::uuid,$3::jsonb,$4::jsonb)", [authSessionId, fixture.authIdentityId, JSON.stringify(prior), JSON.stringify(desired)]));
+      await assert.rejects(update({ ...expected, teamStructure: "SYNTHETIC stale" }, next), { code: "40001" });
+      for (const desired of [{ ...next, teamStructure: null }, { ...next, teamStructure: "INVALID" },
+        { ...next, actorId: fixture.userId, productRole: "platform_admin" }, { ...next, setupState: [] }]) {
+        await assert.rejects(update(expected, desired), { code: "22023" });
+      }
+      for (const field of ["customerType", "operatingModel"]) {
+        await assert.rejects(update(expected, { ...next, [field]: "novalure_internal" }), { code: "42501" });
+      }
+      assert.deepEqual(await saved(), before);
+      assert.equal(await setupAuditCount(), audits);
+    });
+
+    await t.test("missing, foreign, expired, revoked and unverified sessions cannot lock or write", async () => {
+      const before = await saved(), audits = await setupAuditCount();
+      for (const [sessionId, identityId, actorId, tenantId] of [
+        [null, fixture.authIdentityId, membership, workspaceId], [authSessionId, null, membership, workspaceId],
+        [randomUUID(), fixture.authIdentityId, membership, workspaceId], [authSessionId, randomUUID(), membership, workspaceId],
+        [authSessionId, fixture.authIdentityId, fixture.userId, workspaceId], [authSessionId, fixture.authIdentityId, membership, fixture.workspaceId],
+      ] as const) await assert.rejects(callLock(sessionId, identityId, actorId!, tenantId!), { code: "42501" });
+      const id = randomUUID();
+      await db.admin.query("insert into auth_sessions(id,token_hash,auth_identity_id,workspace_user_id,workspace_id,mfa_verified_at,expires_at) values($1,$2,$3,$4,$5,now(),now()+interval '1 hour')", [id, createHash("sha256").update(randomBytes(32)).digest("hex"), fixture.authIdentityId, membership, workspaceId]);
+      for (const set of ["created_at=now()-interval '1 hour',expires_at=now()-interval '1 second'", "expires_at=now()+interval '1 hour',revoked_at=now(),revoked_reason='SYNTHETIC revoked'", "revoked_at=null,revoked_reason=null,mfa_verified_at=null"]) {
+        await db.admin.query(`update auth_sessions set ${set} where id=$1`, [id]);
+        await assert.rejects(callLock(id), { code: "42501" });
+      }
+      await db.admin.query("update auth_identities set credential_state='disabled',disabled_at=now() where id=$1", [fixture.authIdentityId]);
+      try { await assert.rejects(callLock(), { code: "42501" }); }
+      finally { await db.admin.query("update auth_identities set credential_state='active',disabled_at=null where id=$1", [fixture.authIdentityId]); }
+      await db.admin.query("update workspace_users set product_role='customer_owner' where id=$1", [fixture.userId]);
+      try { await assert.rejects(callLock(), { code: "42501" }); }
+      finally { await db.admin.query("update workspace_users set product_role='novalureAdmin' where id=$1", [fixture.userId]); }
+      await db.admin.query("update workspace_users set status='suspended' where id=$1", [membership]);
+      try { await assert.rejects(callLock(), { code: "42501" }); }
+      finally { await db.admin.query("update workspace_users set status='active' where id=$1", [membership]); }
+      assert.deepEqual(await saved(), before);
+      assert.equal(await setupAuditCount(), audits);
+    });
 
     await t.test("workspace summaries count active projects in each membership scope", async () => {
       await db.admin.query("insert into projects(id,workspace_id,name,type,status) values($1,$2,'SYNTHETIC archived','Bauträger','Archiviert')", [archivedProjectId, workspaceId]);
@@ -149,6 +247,33 @@ test("workspace settings commit with their audit and fail atomically", { timeout
       assert.equal(teamAudit.before.teamStructure, before.team_structure);
       assert.equal(teamAudit.after.teamStructure, "project_sales_available");
       assert.deepEqual((await db.admin.query("select setup_state from workspaces where id=$1", [fixture.workspaceId])).rows[0], originBefore);
+    });
+
+    await t.test("direct target login persists settings with the target actor and server attribution", async () => {
+      const directCookie = "v2." + randomBytes(32).toString("base64url");
+      await db.admin.query("insert into auth_sessions(id,token_hash,auth_identity_id,workspace_user_id,workspace_id,mfa_verified_at,expires_at) values($1,$2,$3,$4,$5,now(),now()+interval '1 hour')", [randomUUID(), createHash("sha256").update(directCookie).digest("hex"), fixture.authIdentityId, membership, workspaceId]);
+      const response = await PATCH(request("/api/workspaces", "PATCH", {
+        setupState: { syntheticDirect: true, updatedByUserId: fixture.userId, lastConfiguredAt: "FORGED" },
+      }, directCookie));
+      assert.equal(response.status, 200, await response.clone().text());
+      const result = await response.json();
+      assert.equal(result.workspace.id, workspaceId);
+      assert.equal(result.workspace.setupState.syntheticDirect, true);
+      assert.equal(result.workspace.setupState.updatedByUserId, membership);
+      assert.match(result.workspace.setupState.lastConfiguredAt, /^\d{4}-\d\d-\d\dT.*Z$/);
+      assert.equal(result.workspace.setupState.syntheticMarker, "persisted");
+      assert.equal(await setupAuditCount(), 4);
+      const readback = await GET(new Request(origin + "/api/workspaces", { headers: { cookie: "novalure_session=" + directCookie } }));
+      assert.equal(readback.status, 200);
+      const target = (await readback.json()).workspaces.find((item: { id: string }) => item.id === workspaceId);
+      assert.equal(target.setupState.syntheticDirect, true);
+      assert.equal(target.teamStructure, "project_sales_available");
+      const before = await saved();
+      const foreign = await PATCH(request(`/api/workspaces?workspaceId=${fixture.workspaceId}`, "PATCH", { teamStructure: "small_team" }, directCookie));
+      assert.equal(foreign.status, 403);
+      assert.deepEqual(await saved(), before);
+      assert.deepEqual((await db.admin.query("select setup_state from workspaces where id=$1", [fixture.workspaceId])).rows[0], originBefore);
+      assert.equal(await setupAuditCount(), 4);
     });
 
     await t.test("current viewer membership cannot change settings through an existing internal cookie", async () => {
