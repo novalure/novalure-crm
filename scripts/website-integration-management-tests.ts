@@ -11,6 +11,7 @@ import { createManagedWebsiteIntegration, listManagedWebsiteIntegrations, update
 import { assignKnowledgeAreas, createKnowledgeArea, createKnowledgeSource, knowledgeInternals, publishKnowledgeSource } from "../src/lib/knowledge-center/repository";
 import { applySalesSchema, startLocalSalesDb } from "./lib/local-sales-db.mjs";
 import { createCsrfToken } from "../src/lib/security/csrf-core";
+import { buildPublicSubmissionScope, createPublicSubmissionProof, publicSubmissionActions, publicSubmissionControlFields } from "../src/lib/security/public-submission-abuse";
 
 const errorCode = (code: string) => (error: unknown) => (error as { code?: string }).code === code;
 
@@ -31,7 +32,18 @@ test("Website self-service uses saved tenant/project authority, atomic edits and
     await db.admin.query("insert into novalure_schema_migrations(version,name,checksum) values('094_website_sales_ingestion','094_website_sales_ingestion.sql','synthetic-prerequisite')");
     await db.admin.query(await readFile("migrations/095_form_tenant_isolation.sql", "utf8"));
     await db.admin.query("insert into novalure_schema_migrations(version,name,checksum) values('095_form_tenant_isolation','095_form_tenant_isolation.sql','synthetic-prerequisite')");
-    await db.admin.query(await readFile("migrations/096_public_integration_gateway.sql", "utf8"));
+    const install = await db.admin.connect();
+    try {
+      await install.query("begin");
+      for (const filename of ["096_public_integration_gateway.sql", "100_studio_enquiry_production.sql", "111_booking_public_channels.sql"]) {
+        const sql = await readFile(`migrations/${filename}`, "utf8");
+        await install.query(sql);
+        await install.query("insert into novalure_schema_migrations(version,name,checksum) values($1,$2,$3)",
+          [filename.slice(0, -4), filename, createHash("sha256").update(sql).digest("hex")]);
+      }
+      await install.query("commit");
+    } catch (error) { await install.query("rollback"); throw error; }
+    finally { install.release(); }
     await db.admin.query(`insert into workspaces(id,name,operating_model) values($1,'SYNTHETIC customer','self_service_customer'),($2,'SYNTHETIC foreign','self_service_customer')`, [ids.workspace, ids.foreignWorkspace]);
     await db.admin.query(`insert into workspace_users(id,workspace_id,name,email,role,product_role,status) values
       ($1,$2,'SYNTHETIC owner','owner@example.invalid','owner','customer_owner','active'),
@@ -149,6 +161,130 @@ test("Website self-service uses saved tenant/project authority, atomic edits and
       assert.equal(detachedDraft.widget.chatEnabled, false); assert.equal(detachedDraft.widget.leadCaptureEnabled, true);
       assert.deepEqual(detachedDraft.capabilities, ["form.read", "form.submit", "lead.create"]);
       await assert.rejects(updateManagedWebsiteIntegration(owner, { integrationId: ids.legacy, expectedUpdatedAt: detachedDraft.updatedAt, status: "active" }, options), errorCode("PUBLISHED_FORM_REQUIRED"));
+    });
+    await t.test("customer chat offers only scoped form and calendar links; separate visitor submission persists once", async () => {
+      const keys = ["DATABASE_URL", "NODE_ENV", "CRM_LOCAL_TEST_DATABASE", "NOVALURE_ABUSE_SECRET", "NOVALURE_TRUSTED_CLIENT_IP_HEADER", "VERCEL", "VERCEL_ENV", "VERCEL_URL"];
+      const original = Object.fromEntries(keys.map(key => [key, process.env[key]]));
+      try {
+        for (const key of keys) delete process.env[key];
+        Object.assign(process.env, { DATABASE_URL: `postgresql://${db.role}@127.0.0.1:${db.port}/postgres`, NODE_ENV: "test", CRM_LOCAL_TEST_DATABASE: "1",
+          NOVALURE_ABUSE_SECRET: "synthetic-website-chat-action-abuse-key", NOVALURE_TRUSTED_CLIENT_IP_HEADER: "x-test-client-ip" });
+        await db.admin.query("update workspaces set public_key=case when id=$1 then 'chat-customer' else 'chat-foreign' end where id in ($1,$2)", [ids.workspace, ids.foreignWorkspace]);
+        const addForm = async (slug: string, workspaceId: string, projectId: string, userId: string, status: string, actions: Record<string, boolean> = {}) => {
+          const formId = randomUUID();
+          await db.admin.query(`insert into forms(id,workspace_id,project_id,owner_user_id,name,slug,status,crm_target,fields,actions)
+            values($1,$2,$3,$4,'SYNTHETIC chat action',$5,$6,'lead',
+              '[{"id":"name","crmField":"name","label":"Name","type":"text","required":true},{"id":"email","crmField":"email","label":"Email","type":"email","required":true},{"id":"privacy","crmField":"privacy","label":"Privacy","type":"consent","required":true}]',$7::jsonb)`,
+          [formId, workspaceId, projectId, userId, slug, status, JSON.stringify(actions)]);
+          return formId;
+        };
+        const leadFormId = await addForm("chat-enquiry", ids.workspace, ids.project, ids.owner, "aktiv");
+        await addForm("chat-draft", ids.workspace, ids.project, ids.owner, "entwurf");
+        await addForm("chat-other-project", ids.workspace, ids.secondProject, ids.owner, "aktiv");
+        await addForm("chat-foreign-lead", ids.foreignWorkspace, ids.foreignProject, ids.foreignOwner, "aktiv");
+        await addForm("chat-outbound", ids.workspace, ids.project, ids.owner, "aktiv", { followUpEmail: true });
+        const bookingId = `chat-${randomUUID()}`, foreignBookingId = `chat-${randomUUID()}`;
+        const booking = `/appointments/${bookingId}`;
+        const bookingConfig = (publicId: string, link: boolean) => JSON.stringify({ publicId, enabled: true, channels: { link } });
+        await db.admin.query(`insert into booking_publications(workspace_id,owner_id,public_id,enabled,config,published_at)
+          values($1,$2,$3,true,$4::jsonb,now()),($5,$6,$7,true,$8::jsonb,now())`,
+        [ids.workspace, ids.owner, bookingId, bookingConfig(bookingId, false), ids.foreignWorkspace, ids.foreignOwner, foreignBookingId, bookingConfig(foreignBookingId, true)]);
+        const registered = await db.admin.query("select integration_type,status,mode from external_integrations where form_id=$1", [leadFormId]);
+        assert.deepEqual(registered.rows, [{ integration_type: "public_form", status: "active", mode: "training" }]);
+        const enquiry = "/forms/chat-customer/chat-enquiry";
+        const patch = { integrationId: created.id, expectedUpdatedAt: created.updatedAt };
+        for (const path of ["/forms/chat-customer/chat-draft", "/forms/chat-customer/chat-other-project", "/forms/chat-foreign/chat-foreign-lead", "/forms/chat-customer/chat-outbound"]) {
+          await assert.rejects(updateManagedWebsiteIntegration(owner, { ...patch, customerActions: { enquiry: path } }, options), errorCode("PUBLISHED_ACTION_REQUIRED"));
+        }
+        for (const path of ["https://crm.example.invalid" + enquiry, "//www.novalure-crm.app" + enquiry, enquiry + "?session=1", enquiry + "/../x"]) {
+          await assert.rejects(updateManagedWebsiteIntegration(owner, { ...patch, customerActions: { enquiry: path } }, options), errorCode("VALIDATION_ERROR"));
+        }
+        await assert.rejects(updateManagedWebsiteIntegration(owner, { ...patch, customerActions: { enquiry, workspaceId: ids.foreignWorkspace } }, options), errorCode("UNKNOWN_FIELD"));
+        for (const path of [booking, `/appointments/${foreignBookingId}`]) {
+          await assert.rejects(updateManagedWebsiteIntegration(owner, { ...patch, customerActions: { booking: path } }, options), errorCode("PUBLISHED_ACTION_REQUIRED"));
+        }
+        await db.admin.query("update booking_publications set config=$2::jsonb where public_id=$1", [bookingId, bookingConfig(bookingId, true)]);
+        created = await updateManagedWebsiteIntegration(owner, { ...patch, customerActions: { enquiry: "https://www.novalure-crm.app" + enquiry, booking } }, options);
+        assert.deepEqual(created.customerActions, { enquiry, booking });
+        assert.deepEqual(created.capabilities, ["chat.start", "chat.context", "chat.message"]);
+        assert.equal(created.formId, null);
+        const { POST } = await import("../src/app/api/public/integrations/chat/sessions/route");
+        const start = async (idempotencyKey: string, origin = created.allowedOrigins[0]) => POST(new Request("https://crm.example.invalid/api/public/integrations/chat/sessions", {
+          method: "POST", headers: { "content-type": "application/json", origin, "x-test-client-ip": "203.0.113.91" },
+          body: JSON.stringify({ siteKey: created.publicSiteKey, idempotencyKey, language: "en" }),
+        }));
+        const counts = async () => (await db.admin.query(`select (select count(*) from leads)::int as leads,
+          (select count(*) from form_submissions)::int as submissions, (select count(*) from external_chat_messages)::int as messages,
+          (select count(*) from booking_channel_sessions)::int as booking_sessions, (select count(*) from booking_reservations)::int as reservations,
+          (select count(*) from external_chat_sessions where integration_id=$1)::int as sessions`, [created.id])).rows[0];
+        const before = await counts();
+        assert.equal((await start(randomUUID(), "https://foreign.example.invalid")).status, 404);
+        const training = await start(randomUUID());
+        assert.equal(training.status, 201, await training.clone().text());
+        const trainingBody = await training.json();
+        assert.equal(trainingBody.mode, "training");
+        assert.equal(trainingBody.customerActions?.enquiry ?? null, null);
+        assert.equal(trainingBody.customerActions?.booking ?? null, null);
+        created = await updateManagedWebsiteIntegration(owner, { integrationId: created.id, expectedUpdatedAt: created.updatedAt, mode: "real_customer" }, options);
+        const testStatus = await start(randomUUID());
+        assert.equal(testStatus.status, 201, await testStatus.clone().text());
+        const testBody = await testStatus.json();
+        assert.equal(testBody.mode, "real_customer");
+        assert.equal(testBody.customerActions?.enquiry ?? null, null);
+        assert.equal(testBody.customerActions?.booking ?? null, null);
+        created = await updateManagedWebsiteIntegration(owner, { integrationId: created.id, expectedUpdatedAt: created.updatedAt, status: "active" }, options);
+        const key = randomUUID();
+        const active = await start(key);
+        assert.equal(active.status, 201, await active.clone().text());
+        const activeBody = await active.json();
+        assert.equal(activeBody.mode, "real_customer");
+        assert.deepEqual(activeBody.customerActions, { enquiry, booking });
+        assert.deepEqual(await (await start(key)).json(), activeBody);
+        assert.deepEqual(await counts(), { ...before, sessions: before.sessions + 3 }, "Opening the chat never creates a business record");
+        const submitForm = (await import("../src/app/api/forms/submissions/route")).POST;
+        const proof = createPublicSubmissionProof({ action: publicSubmissionActions.form,
+          scope: buildPublicSubmissionScope({ resourceId: leadFormId, resourceType: "form", workspaceId: "chat-customer" }) });
+        const formData = new FormData();
+        formData.set("form_slug", activeBody.customerActions.enquiry.slice("/forms/".length));
+        formData.set("name", "SYNTHETIC chat form visitor");
+        formData.set("email", "chat-enquiry@example.invalid");
+        formData.set("privacy", "true");
+        formData.set(publicSubmissionControlFields.idempotencyKey, proof.idempotencyKey);
+        formData.set(publicSubmissionControlFields.issuedAt, String(proof.issuedAt));
+        formData.set(publicSubmissionControlFields.expiresAt, String(proof.expiresAt));
+        formData.set(publicSubmissionControlFields.proof, proof.signature);
+        formData.set(publicSubmissionControlFields.honeypot, "");
+        const request = new Request("https://crm.example.invalid/api/forms/submissions", { method: "POST", body: formData,
+          headers: { accept: "application/json", "x-test-client-ip": "203.0.113.91" } });
+        const submitted = await submitForm(request.clone());
+        assert.equal(submitted.status, 200, await submitted.clone().text());
+        const saved = await submitted.json();
+        assert.equal(saved.persisted, true);
+        assert.deepEqual(await (await submitForm(request.clone())).json(), saved);
+        const persisted = await db.admin.query(`select s.workspace_id, s.project_id, s.mode, l.id as lead_id
+          from form_submissions s join leads l on l.id=s.lead_id and l.workspace_id=s.workspace_id and l.project_id=s.project_id where s.form_id=$1`, [leadFormId]);
+        assert.equal(persisted.rows.length, 1);
+        assert.equal(persisted.rows[0].workspace_id, ids.workspace);
+        assert.equal(persisted.rows[0].project_id, ids.project);
+        assert.equal(persisted.rows[0].mode, "live");
+        // Removing the public registry entry hides the existing action on the
+        // same session replay without mutating or recreating that session.
+        await db.admin.query("update external_integrations set status='disabled' where form_id=$1 and integration_type='public_form'", [leadFormId]);
+        const disabled = await start(key);
+        assert.equal(disabled.status, 201, await disabled.clone().text());
+        const disabledBody = await disabled.json();
+        assert.equal(disabledBody.sessionId, activeBody.sessionId);
+        assert.equal(disabledBody.customerActions?.enquiry ?? null, null);
+        assert.equal(disabledBody.customerActions?.booking, booking);
+        await db.admin.query("update booking_publications set config=$2::jsonb where public_id=$1", [bookingId, bookingConfig(bookingId, false)]);
+        const bookingDisabled = await start(key);
+        assert.equal(bookingDisabled.status, 201, await bookingDisabled.clone().text());
+        assert.equal((await bookingDisabled.json()).customerActions?.booking ?? null, null);
+        assert.deepEqual(await counts(), { ...before, leads: before.leads + 1, submissions: before.submissions + 1, sessions: before.sessions + 3 });
+      } finally {
+        await closeLocalTestPool();
+        for (const key of keys) { if (original[key] === undefined) delete process.env[key]; else process.env[key] = original[key]; }
+      }
     });
     await t.test("contract loss blocks further use but never blocks pause, detach or revoke", async () => {
       await db.admin.query("update knowledge_center_entitlements set enabled=false where workspace_id=$1", [ids.workspace]);

@@ -16,6 +16,7 @@ type Editor = {
   mode: "training" | "real_customer"; status: "test" | "active" | "disabled" | "revoked";
   brandName: string; assistantName: string; welcomeMessage: string; primaryColor: string;
   language: string; widgetPosition: "bottom_left" | "bottom_right";
+  enquiry: string; booking: string; customerActionsSupported: boolean;
 };
 type Props = {
   snapshot: KnowledgeCenterSnapshot; language: LanguageCode; scopedPath: (path: string) => string;
@@ -34,6 +35,9 @@ function widgetText(widget: Record<string, unknown>, key: string, fallback: stri
 
 export function WebsiteIntegrationPanel({ snapshot, language, scopedPath, active, onAssignKnowledge }: Props) {
   const text = getWebsiteIntegrationCopy(language);
+  const actions = language === "de"
+    ? { enquiry: "Link zum veröffentlichten CRM-Anfrageformular", booking: "Link zur veröffentlichten Terminbuchung", hint: "Optional. Nur im aktiven Kundenbetrieb sichtbar. Kopieren Sie den Link aus dem CRM." }
+    : { enquiry: "Published CRM enquiry form link", booking: "Published appointment booking link", hint: "Optional. Visible only in active customer mode. Copy the link from the CRM." };
   const formId = useId();
   const [data, setData] = useState<WebsiteList | null>(null);
   const [loading, setLoading] = useState(true);
@@ -69,6 +73,8 @@ export function WebsiteIntegrationPanel({ snapshot, language, scopedPath, active
     setEditor({ id: row?.id ?? "", expectedUpdatedAt: row?.updatedAt ?? "", projectId: row?.projectId ?? "",
       knowledgeAssistantId: row?.knowledgeAssistantId ?? "", domains: row?.allowedOrigins.join("\n") ?? "",
       mode: row?.mode ?? "training", status: row?.status ?? "test",
+      enquiry: row?.customerActions?.enquiry ?? "", booking: row?.customerActions?.booking ?? "",
+      customerActionsSupported: !row || row.integrationType === "website_chat",
       brandName: widgetText(widget, "brandName", snapshot.workspace.name), assistantName: widgetText(widget, "assistantName", text.assistant),
       welcomeMessage: widgetText(widget, "welcomeMessage", text.defaultWelcome), primaryColor: widgetText(widget, "primaryColor", "#111827"),
       language: widgetText(widget, "language", language), widgetPosition: widget.widgetPosition === "bottom_left" ? "bottom_left" : "bottom_right" });
@@ -89,10 +95,17 @@ export function WebsiteIntegrationPanel({ snapshot, language, scopedPath, active
     event.preventDefault(); if (!editor || !data?.permissions.canManage || busy) return;
     setBusy(true); setError(""); setNotice("");
     try {
+      const previous = data.integrations.find(row => row.id === editor.id)?.customerActions;
+      const enquiry = editor.enquiry.trim() || null, booking = editor.booking.trim() || null;
+      const customerActions = {
+        ...(enquiry !== (previous?.enquiry ?? null) ? { enquiry } : {}),
+        ...(booking !== (previous?.booking ?? null) ? { booking } : {}),
+      };
       await mutate({ ...(editor.id ? { integrationId: editor.id, expectedUpdatedAt: editor.expectedUpdatedAt, status: editor.status } : { projectId: editor.projectId || null }),
         knowledgeAssistantId: editor.knowledgeAssistantId || null,
         allowedOrigins: editor.domains.split(/\r?\n/u).map(value => value.trim()).filter(Boolean),
         mode: editor.id ? editor.mode : "training",
+        ...(editor.customerActionsSupported && Object.keys(customerActions).length ? { customerActions } : {}),
         widget: { brandName: editor.brandName, assistantName: editor.assistantName, welcomeMessage: editor.welcomeMessage,
           primaryColor: editor.primaryColor, language: editor.language, widgetPosition: editor.widgetPosition },
       }, editor.id ? "PATCH" : "POST");
@@ -144,6 +157,10 @@ export function WebsiteIntegrationPanel({ snapshot, language, scopedPath, active
         </div>
         {editor.knowledgeAssistantId ? <div><button className={buttonClass} onClick={() => onAssignKnowledge(editor.knowledgeAssistantId)} type="button">{text.knowledge}</button></div> : null}
         <Field label={text.domains} hint={text.domainsHelp}><textarea className={inputClass} maxLength={6000} required rows={3} value={editor.domains} onChange={event => update({ domains: event.target.value })} placeholder="https://www.example.com" spellCheck={false} /></Field>
+        {editor.customerActionsSupported ? <div className="grid gap-4 sm:grid-cols-2">
+          <Field label={actions.enquiry} hint={actions.hint}><input className={inputClass} maxLength={400} value={editor.enquiry} onChange={event => update({ enquiry: event.target.value })} spellCheck={false} /></Field>
+          <Field label={actions.booking} hint={actions.hint}><input className={inputClass} maxLength={400} value={editor.booking} onChange={event => update({ booking: event.target.value })} spellCheck={false} /></Field>
+        </div> : null}
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label={text.brand}><input className={inputClass} maxLength={120} required value={editor.brandName} onChange={event => update({ brandName: event.target.value })} /></Field>
           <Field label={text.assistantName}><input className={inputClass} maxLength={120} required value={editor.assistantName} onChange={event => update({ assistantName: event.target.value })} /></Field>
