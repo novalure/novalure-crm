@@ -1,14 +1,24 @@
 # Website Sales source integration
 
-This bounded successor starts at CRM Main `db2d466945f5032e5b9cb20e37ad5752cf93c421`, preserving the live Webchat and Task V2 release. It selectively restores the workflow/Studio sources from #136 (`74d5194929297ecadfa4ac28adc90bd921bf472c`) and Discovery sources from #139 (`dccbafa55c4b5065e89bbefcd5a21a6d4aabe142`). It does not merge their old #132 ancestry.
+The original bounded #149 successor starts at CRM Main `db2d466945f5032e5b9cb20e37ad5752cf93c421`, preserving the live Webchat and Task V2 release. It selectively restores the workflow/Studio sources from #136 (`74d5194929297ecadfa4ac28adc90bd921bf472c`) and Discovery sources from #139 (`dccbafa55c4b5065e89bbefcd5a21a6d4aabe142`). It does not merge their old #132 ancestry. The later family integration starts at actual #149 Main `0912515f7c337e975194e9604018f2060da0b40b`; the historical #149 results below retain their original scope.
 
 ## Bounded contract
 
 - Ordinary session/CSRF routes use canonical companies, locations, contacts, leads, deals, tasks and offer drafts. Discovery registration is not research or contact authority.
-- The separate machine receiver retains its original Ed25519 protocol and twelve workflow/Studio scopes. Lifecycle, autonomy, conversation, enablement, commerce and advisory request families are rejected. A registered workload and exact project/company/location grant remain necessary; OIDC alone grants no access.
+- In #149 the separate machine receiver retained its original Ed25519 protocol and twelve workflow/Studio scopes and rejected the later families. The follow-on adds explicit `lifecycle` and `autonomy` targets with operation-specific scopes. Conversation, Enablement, Commerce and Advisory use the typed autonomy view/command contract; their names are not alternate top-level targets. A registered workload and exact project/company/location grant remain necessary; OIDC alone grants no access and old grants gain no additional scope.
 - Research requires a separate current assignment for the canonical identity. Qualification requires current server-checked READY evidence and records the actual lead/deal/nextTask references atomically.
 - Studio diagnosis, concept, acceptance and HTML demo remain internal. The connected example creates no QA certificate or preview grant. Its final offer is DRAFT: no approval, delivery, booking, publication or payment.
-- Current Main authentication, command/reconcile locks, offer semantics, Task V2 metadata owner and standalone Settings owner are preserved. Optional source-binding helpers do not activate their later business modules.
+- Main authentication, Task V2 metadata owner, standalone Settings owner, command receipt binding and prebound offer IDs are preserved. The follow-on composes canonical command-first locks, current offer-evidence invalidation and actual provider-delivery receipts; provider observation does not create customer acceptance.
+
+## Follow-on family source scope (205–210)
+
+The selective follow-on restores Lifecycle evidence/reply/handoff (205), Operations/portfolio/pricing/outcomes/learning (206), Conversations (207), Enablement/daily work (208), Commerce documents and source-bound financial observations (209), and nine Advisory recommendations plus protected BuyerRoom/video artifacts (210). The internal workbench includes all family panels. Public preview, BuyerRoom and media routes retain their separate access, privacy and no-index boundaries.
+
+These additions do not register workloads, enlarge existing grants, attest a customer decision, send an offer, sign a contract, issue an invoice, confirm a payment or activate a model/video provider. Lifecycle human reply-classification authority and customer acceptance remain human-only in the machine receiver. Commerce source ingestion and Advisory job processing remain separate authorities from the normal sender allowlist.
+
+205–210 require controlled installation against the actual #149 private metadata owner and their real predecessors; existing SQL transaction boundaries must be respected. The new source does not claim that schema installation or a production family activation has occurred. The 500-cent Research authority is purpose-bound and is not a video or Advisory budget.
+
+Existing family component fixtures and real companion clients are reused. New shared command/offer, delivery-webhook, navigation/header and cutover integration requires its affected regression and final source checks. No local full typecheck is claimed from the old generated route cache; the required clean CI checkout supplies the final Typegen/Typecheck/Build result. A blocked local `.next/types` deletion was not repeated through another channel.
 
 ## Reproducible local checks
 

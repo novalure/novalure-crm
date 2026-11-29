@@ -218,9 +218,21 @@ jobs:
         if: steps.scope.outputs.profile != 'LOW'
         run: npm run test:website-sales-ingestion
 
-      - name: Website Sales source, authority and internal draft boundaries
+      - name: Website Sales workflow, Studio, discovery and lifecycle boundaries
         if: steps.scope.outputs.profile != 'LOW'
-        run: npm run test:website-sales-core
+        run: npm run test:website-sales-complete
+
+      - name: Guarded Sales contracts, delivery and actual-source projections
+        if: steps.scope.outputs.profile != 'LOW'
+        run: npm run test:website-sales-commerce
+
+      - name: Sales advisory identity, private jobs, credit ledger and recovery
+        if: steps.scope.outputs.profile != 'LOW'
+        run: npm run test:website-sales-advisory
+
+      - name: Canonical demo video, captions and media duration
+        if: steps.scope.outputs.profile != 'LOW'
+        run: npm run test:website-sales-advisory-video
 
       - name: Confirmed Studio enquiry and private attachment handoff
         if: steps.scope.outputs.profile != 'LOW'

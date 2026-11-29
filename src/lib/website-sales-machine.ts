@@ -1,3 +1,11 @@
+import { websiteSalesAdvisoryContract, type WebsiteSalesAdvisoryCommand } from './website-sales-advisory-types';
+import { executeWebsiteSalesAdvisoryCommand, readWebsiteSalesAdvisory, reconcileWebsiteSalesAdvisoryCommand, parseWebsiteSalesAdvisoryCommand, websiteSalesAdvisoryCommandInput } from './db/website-sales-advisory-repositories';
+import {websiteSalesCommerceContract,type WebsiteSalesCommerceCommand} from './website-sales-commerce-types';
+import {executeWebsiteSalesCommerceCommand,readWebsiteSalesCommerce,reconcileWebsiteSalesCommerceCommand,parseWebsiteSalesCommerceCommand,websiteSalesCommerceCommandInput} from './db/website-sales-commerce-repositories';
+import {WebsiteSalesOperationsError} from "./website-sales-operations-contracts";
+import {executeWebsiteSalesConversationCommand,readWebsiteSalesConversation,reconcileWebsiteSalesConversationCommand,websiteSalesConversationCommandInput,parseWebsiteSalesConversationCommand} from "./db/website-sales-conversation-repositories";
+import { compactWebsiteSalesOperationsReceipt } from "./website-sales-operations-receipt";
+import {websiteSalesConversationContract,type SalesConversationCommand} from "./website-sales-conversation-types";
 import "server-only";
 import { createPublicKey, randomUUID, verify } from "node:crypto";
 import { ZodError } from "zod";
@@ -17,19 +25,31 @@ import { executeWebsiteSalesStudioCommand, parseWebsiteSalesStudioCommand, readW
   reconcileWebsiteSalesStudioCommand, websiteSalesStudioCommandInput } from "./db/website-sales-studio-repositories";
 import { websiteSalesStudioContract, type WebsiteSalesStudioCommand } from "./website-sales-studio-types";
 import { WebsiteStudioError } from "./website-sales-studio";
+import { executeWebsiteSalesLifecycleCommand, parseWebsiteSalesLifecycleCommand, readWebsiteSalesLifecycle,
+  reconcileWebsiteSalesLifecycleCommand, websiteSalesLifecycleCommandInput } from "./db/website-sales-lifecycle-repositories";
+import {executeSalesOperationsCommand,readSalesOperations,reconcileSalesOperationsCommand,salesOperationsCommandInput,parseSalesOperationsCommand} from "./db/website-sales-operations-repositories";
+import {websiteSalesOperationsContract,type SalesOperationsCommand,type SalesResourceGrant} from "./website-sales-operations-types";
+import { websiteSalesLifecycleContract, type WebsiteSalesLifecycleCommand } from "./website-sales-lifecycle-types";
+import { executeWebsiteSalesEnablementCommand, readWebsiteSalesEnablement, reconcileWebsiteSalesEnablementCommand, parseWebsiteSalesEnablementCommand, websiteSalesEnablementCommandInput } from './db/website-sales-enablement-repositories';
+import { websiteSalesEnablementContract, type WebsiteSalesEnablementCommand } from './website-sales-enablement-types';
+
 export const websiteSalesMachineContract = "website-sales-machine-v1";
 export const websiteSalesMachinePath = "/api/integrations/evelyn/website-sales";
 export const websiteSalesMachineDelegationDomain = `${websiteSalesMachineContract}.POST.${websiteSalesMachinePath}`;
 export const websiteSalesMachineScopes = ["crm.website-sales.read", "crm.website-sales.register-location", "crm.website-sales.observe",
   "crm.website-sales.qualify", "crm.website-sales.prepare-draft", "crm.website-sales.stop", "crm.website-sales.reconcile",
   "crm.website-sales.studio.read", "crm.website-sales.studio.create-diagnosis", "crm.website-sales.studio.create-concept",
-  "crm.website-sales.studio.accept-concept", "crm.website-sales.studio.build-demo"] as const;
+  "crm.website-sales.studio.accept-concept", "crm.website-sales.studio.build-demo", "crm.website-sales.lifecycle.read",
+  "crm.website-sales.lifecycle.refresh-evidence", "crm.website-sales.lifecycle.ingest-reply", "crm.website-sales.lifecycle.create-handoff",
+ "crm.website-sales.autonomy.read","crm.website-sales.autonomy.plan-portfolio","crm.website-sales.autonomy.claim-allocation","crm.website-sales.autonomy.settle-allocation","crm.website-sales.autonomy.propose-price","crm.website-sales.autonomy.apply-quote","crm.website-sales.autonomy.record-outcome","crm.website-sales.autonomy.propose-improvement","crm.website-sales.autonomy.promote-improvement",
+ "crm.website-sales.conversation.read","crm.website-sales.conversation.record-topic","crm.website-sales.conversation.draft-answer","crm.website-sales.conversation.advance-conversation","crm.website-sales.conversation.stop-conversation",
+ "crm.website-sales.enablement.read","crm.website-sales.enablement.propose-next-step","crm.website-sales.enablement.propose-care","crm.website-sales.enablement.prepare-care-offer","crm.website-sales.enablement.scan-hygiene","crm.website-sales.commerce.read","crm.website-sales.commerce.reconcile","crm.website-sales.commerce.prepare-contract","crm.website-sales.commerce.queue-offer-delivery","crm.website-sales.commerce.queue-contract-delivery","crm.website-sales.commerce.request-signature","crm.website-sales.commerce.prepare-invoice-request","crm.website-sales.commerce.propose-renewal","crm.website-sales.commerce.ingest-source","crm.website-sales.advisory.read","crm.website-sales.advisory.reconcile","crm.website-sales.advisory.prepare-value-case","crm.website-sales.advisory.prepare-discovery","crm.website-sales.advisory.prepare-buyer-packet","crm.website-sales.advisory.prepare-advice","crm.website-sales.advisory.assess-coaching","crm.website-sales.advisory.assign-experiment","crm.website-sales.advisory.prepare-forecast","crm.website-sales.advisory.prepare-roleplay","crm.website-sales.advisory.prepare-video-storyboard","crm.website-sales.advisory.process-job"] as const;
 export type WebsiteSalesMachineScope = typeof websiteSalesMachineScopes[number];
 export type WebsiteSalesDelegationPayload = { issuedAt: number; expiresAt: number; nonce: string; requestHash: string };
-export type WebsiteSalesMachineRead = { projectId: string; companyId: string; locationId: string; correlationId: string };
-export type WebsiteSalesMachineRequest = { contractVersion: typeof websiteSalesMachineContract; target?: "workflow" | "studio" } & (
-  { operation: "execute"; request: WebsiteSalesIrelandCommand | WebsiteSalesStudioCommand } |
-  { operation: "reconcile"; request: WebsiteSalesIrelandCommand | WebsiteSalesStudioCommand } |
+export type WebsiteSalesMachineRead = { projectId: string; companyId: string; locationId: string; correlationId: string;workflowId?:string;view?:"operations"|"conversation"|"resource"|"enablement"|"commerce"|"advisory";resourceGrants?:SalesResourceGrant[] };
+export type WebsiteSalesMachineRequest = { contractVersion: typeof websiteSalesMachineContract; target?: "workflow" | "studio" | "lifecycle" | "autonomy" } & (
+  { operation: "execute"; request: WebsiteSalesIrelandCommand | WebsiteSalesStudioCommand | WebsiteSalesLifecycleCommand | SalesOperationsCommand | SalesConversationCommand | WebsiteSalesEnablementCommand | WebsiteSalesCommerceCommand | WebsiteSalesAdvisoryCommand } |
+  { operation: "reconcile"; request: WebsiteSalesIrelandCommand | WebsiteSalesStudioCommand | WebsiteSalesLifecycleCommand | SalesOperationsCommand | SalesConversationCommand | WebsiteSalesEnablementCommand | WebsiteSalesCommerceCommand | WebsiteSalesAdvisoryCommand } |
   { operation: "read"; request: WebsiteSalesMachineRead });
 export type WebsiteSalesMachineOptions = TenantTransactionOptions & { machineAuth?: CrmMachineAuthOptions };
 type Grant = { id: string; workload_id: string; workspace_id: string; actor_user_id: string; project_id: string;
@@ -48,20 +68,31 @@ function parseRequest(value: unknown): WebsiteSalesMachineRequest {
   const body = object(value);
   assertCrmFields(body, ["contractVersion", "target", "operation", "request"]);
   if (body.contractVersion !== websiteSalesMachineContract || !["execute", "read", "reconcile"].includes(String(body.operation))) denied("INVALID_REQUEST", 400);
-  if (body.target !== undefined && !["workflow", "studio"].includes(String(body.target))) denied("INVALID_REQUEST", 400);
+  if (body.target !== undefined && !["workflow", "studio", "lifecycle", "autonomy"].includes(String(body.target))) denied("INVALID_REQUEST", 400);
   const request = object(body.request);
   if (body.operation === "read") {
-    assertCrmFields(request, ["projectId", "companyId", "locationId", "correlationId"]);
+    assertCrmFields(request, ["projectId", "companyId", "locationId", "correlationId", ...(body.target==="autonomy"?["resourceGrants","view","workflowId"]:[])]);
     for (const name of ["projectId", "companyId", "locationId", "correlationId"]) assertCrmUuid(request[name], name);
+    if(body.target==="autonomy"&&["commerce","advisory"].includes(String(request.view)))assertCrmUuid(request.workflowId,"workflowId");else if(request.workflowId!==undefined)denied("INVALID_REQUEST",400);
   } else {
-    if (request.contractVersion !== (body.target === "studio" ? websiteSalesStudioContract : websiteSalesIrelandContract)
+    if (request.contractVersion !== (body.target === "autonomy" ? (request.contractVersion===websiteSalesAdvisoryContract?websiteSalesAdvisoryContract:request.contractVersion===websiteSalesCommerceContract?websiteSalesCommerceContract:request.contractVersion===websiteSalesEnablementContract?websiteSalesEnablementContract:request.contractVersion===websiteSalesConversationContract?websiteSalesConversationContract:websiteSalesOperationsContract) : body.target === "studio" ? websiteSalesStudioContract : body.target === "lifecycle" ? websiteSalesLifecycleContract : websiteSalesIrelandContract)
       || !uuidV4.test(String(request.idempotencyKey))) denied("INVALID_REQUEST", 400);
     assertCrmUuid(request.correlationId, "correlationId");
     if (body.target === "studio") {
       if (["submit_qa", "create_preview", "revoke_preview"].includes(String(request.operation))) denied("STUDIO_STAFF_REQUIRED");
       parseWebsiteSalesStudioCommand(request);
     }
+    if (body.target === "lifecycle") {
+      if (["authorize_reply_classification", "record_customer_acceptance"].includes(String(request.operation))) denied("HUMAN_ATTESTATION_REQUIRED");
+      parseWebsiteSalesLifecycleCommand(request);
+    }
+    if(body.target==="autonomy"){if(request.contractVersion===websiteSalesAdvisoryContract)parseWebsiteSalesAdvisoryCommand(request);else if(request.contractVersion===websiteSalesCommerceContract)parseWebsiteSalesCommerceCommand(request);else if(request.contractVersion===websiteSalesEnablementContract)parseWebsiteSalesEnablementCommand(request);else if(request.contractVersion===websiteSalesConversationContract)parseWebsiteSalesConversationCommand(request);else parseSalesOperationsCommand(request);}
     // The canonical repository validates the exact operation-specific command before transaction entry.
+  }
+  if(body.target==="autonomy"){
+   if(body.operation==="read"&&request.view!==undefined&&!["operations","conversation","resource","enablement","commerce","advisory"].includes(String(request.view)))denied("INVALID_READ_VIEW",400);
+   const refs=body.operation==="read"?request.resourceGrants:object(request.payload).resourceGrants;
+   if(refs!==undefined){if(!Array.isArray(refs)||refs.length>49)denied("INVALID_RESOURCE_GRANTS",400);const seen=new Set<string>();for(const item of refs){const ref=object(item);assertCrmFields(ref,["companyId","locationId","grantId"]);for(const key of ["companyId","locationId","grantId"])assertCrmUuid(ref[key],key);const key=`${ref.companyId}:${ref.locationId}`;if(seen.has(key))denied("DUPLICATE_RESOURCE_GRANT",400);seen.add(key);}}
   }
   return body as WebsiteSalesMachineRequest;
 }
@@ -94,12 +125,24 @@ function grantDigest(grant: Grant) { return crmPayloadDigest({ id: grant.id, wor
   locationId: grant.location_id, departmentId: grant.department_id, agentId: grant.agent_id, taskId: grant.task_id,
   scopes: grant.scopes, publicKey: grant.delegation_public_key }); }
 function action(body: WebsiteSalesMachineRequest): WebsiteSalesMachineScope {
-  if (body.operation === "read") return body.target === "studio" ? "crm.website-sales.studio.read" : "crm.website-sales.read";
-  if (body.operation === "reconcile") return "crm.website-sales.reconcile";
+  if (body.operation === "read") return body.target === "autonomy" ? (body.request.view==="advisory"?"crm.website-sales.advisory.read":body.request.view==="commerce"?"crm.website-sales.commerce.read":body.request.view==="enablement"?"crm.website-sales.enablement.read":body.request.view==="conversation"?"crm.website-sales.conversation.read":"crm.website-sales.autonomy.read") : body.target === "studio" ? "crm.website-sales.studio.read" : body.target === "lifecycle" ? "crm.website-sales.lifecycle.read" : "crm.website-sales.read";
+  if (body.operation === "reconcile") return body.target==="autonomy"&&body.request.contractVersion===websiteSalesAdvisoryContract?"crm.website-sales.advisory.reconcile":body.target==="autonomy"&&body.request.contractVersion===websiteSalesCommerceContract?"crm.website-sales.commerce.reconcile":"crm.website-sales.reconcile";
+  if(body.target==="autonomy"){
+   if(body.request.contractVersion===websiteSalesAdvisoryContract){if(!['prepare_value_case', 'prepare_discovery', 'prepare_buyer_packet', 'prepare_advice', 'assess_coaching', 'assign_experiment', 'prepare_forecast', 'prepare_roleplay', 'prepare_video_storyboard'].includes(body.request.operation))denied('ADVISORY_OWNER_REQUIRED');return ('crm.website-sales.advisory.'+body.request.operation.replaceAll('_','-')) as WebsiteSalesMachineScope;}
+   if(body.request.contractVersion===websiteSalesCommerceContract){const mapping={prepare_contract:'crm.website-sales.commerce.prepare-contract',queue_offer_delivery:'crm.website-sales.commerce.queue-offer-delivery',queue_contract_delivery:'crm.website-sales.commerce.queue-contract-delivery',request_signature:'crm.website-sales.commerce.request-signature',prepare_invoice_request:'crm.website-sales.commerce.prepare-invoice-request',propose_renewal:'crm.website-sales.commerce.propose-renewal'} as const;return mapping[body.request.operation as keyof typeof mapping]??denied('COMMERCE_OWNER_REQUIRED');}
+   if(body.request.contractVersion===websiteSalesEnablementContract){const mapping={propose_next_step:'crm.website-sales.enablement.propose-next-step',propose_care:'crm.website-sales.enablement.propose-care',prepare_care_offer:'crm.website-sales.enablement.prepare-care-offer',scan_hygiene:'crm.website-sales.enablement.scan-hygiene'} as const;return mapping[body.request.operation as keyof typeof mapping]??denied('ENABLEMENT_OWNER_REQUIRED');}
+   if(body.request.contractVersion===websiteSalesConversationContract){const mapping={record_topic:"crm.website-sales.conversation.record-topic",draft_answer:"crm.website-sales.conversation.draft-answer",advance_conversation:"crm.website-sales.conversation.advance-conversation",stop_conversation:"crm.website-sales.conversation.stop-conversation"} as const;return mapping[body.request.operation as keyof typeof mapping]??denied("HUMAN_POLICY_AUTHORITY_REQUIRED");}
+   const mapping={plan_portfolio:"crm.website-sales.autonomy.plan-portfolio",claim_allocation:"crm.website-sales.autonomy.claim-allocation",settle_allocation:"crm.website-sales.autonomy.settle-allocation",propose_price:"crm.website-sales.autonomy.propose-price",apply_quote:"crm.website-sales.autonomy.apply-quote",record_outcome:"crm.website-sales.autonomy.record-outcome",propose_improvement:"crm.website-sales.autonomy.propose-improvement",promote_improvement:"crm.website-sales.autonomy.promote-improvement"} as const;
+   return mapping[body.request.operation as keyof typeof mapping]??denied("HUMAN_POLICY_AUTHORITY_REQUIRED");
+  }
   if (body.target === "studio") {
     const studio = { create_diagnosis: "crm.website-sales.studio.create-diagnosis", create_concept: "crm.website-sales.studio.create-concept",
       accept_concept: "crm.website-sales.studio.accept-concept", build_demo: "crm.website-sales.studio.build-demo" } as const;
     return studio[body.request.operation as keyof typeof studio] ?? denied("STUDIO_STAFF_REQUIRED");
+  }
+  if (body.target === "lifecycle") {
+    const lifecycle = { refresh_evidence: "crm.website-sales.lifecycle.refresh-evidence", ingest_reply: "crm.website-sales.lifecycle.ingest-reply", create_handoff: "crm.website-sales.lifecycle.create-handoff" } as const;
+    return lifecycle[body.request.operation as keyof typeof lifecycle] ?? denied("HUMAN_ATTESTATION_REQUIRED");
   }
   const mapping: Record<WebsiteSalesIrelandCommand["operation"], WebsiteSalesMachineScope> = {
     register_location: "crm.website-sales.register-location", observe: "crm.website-sales.observe",
@@ -115,6 +158,9 @@ function bind(grant: Grant, body: WebsiteSalesMachineRequest) {
   if (!grant.scopes.includes(required)) denied("SALES_SCOPE_DENIED");
   // A reconciliation lookup still needs the original effect scope; it cannot reveal another grant's receipt.
   if (body.operation === "reconcile" && !grant.scopes.includes(action({ ...body, operation: "execute" }))) denied("SALES_SCOPE_DENIED");
+  if(body.operation==='reconcile'&&body.target==='autonomy'&&body.request.contractVersion===websiteSalesAdvisoryContract&&!grant.scopes.includes('crm.website-sales.advisory.read'))denied('ADVISORY_READ_SCOPE_REQUIRED');
+  if(body.operation==='reconcile'&&body.target==='autonomy'&&body.request.contractVersion===websiteSalesCommerceContract&&!grant.scopes.includes('crm.website-sales.commerce.read'))denied('COMMERCE_READ_SCOPE_REQUIRED');
+  if (body.operation === 'reconcile' && body.target === 'autonomy' && body.request.contractVersion === websiteSalesEnablementContract && !grant.scopes.includes('crm.website-sales.enablement.read')) denied('ENABLEMENT_READ_SCOPE_REQUIRED');
 }
 
 /** Explicit Sales machine route only. OIDC authenticates; saved exact-resource delegation authorizes. */
@@ -134,6 +180,13 @@ export async function handleWebsiteSalesMachine(request: Request, options: Websi
     const grant = (await queryAuthenticationRows<Grant>(grantSql, [principal.id, delegation.grantId], options))[0];
     if (!grant || grant.workspace_id !== claims.workspaceId) denied();
     bind(grant, body);
+    const refs:SalesResourceGrant[]=body.target==="autonomy"?((body.operation==="read"?body.request.resourceGrants:object(body.request.payload).resourceGrants)??[]) as SalesResourceGrant[]:[];
+    const resources:Grant[]=[];
+    for(const ref of [...refs].sort((a,b)=>a.grantId.localeCompare(b.grantId))){
+     const other=(await queryAuthenticationRows<Grant>(grantSql,[principal.id,ref.grantId],options))[0];
+     if(!other||other.company_id!==ref.companyId||other.location_id!==ref.locationId||other.workspace_id!==grant.workspace_id||other.project_id!==grant.project_id||other.actor_user_id!==grant.actor_user_id||other.workload_id!==grant.workload_id||other.agent_id!==grant.agent_id||other.task_id!==grant.task_id||other.delegation_public_key!==grant.delegation_public_key)denied("SALES_RESOURCE_DENIED");
+     bind(other,{...body,request:{...body.request,companyId:ref.companyId,locationId:ref.locationId}} as WebsiteSalesMachineRequest);resources.push(other);
+    }
     const now = () => options.machineAuth?.now ?? new Date();
     const nonce = verifyDelegation(delegation, grant, body, now());
     const original = body.request;
@@ -150,16 +203,18 @@ export async function handleWebsiteSalesMachine(request: Request, options: Websi
     const authority: WebsiteSalesMachineAuthority = { ...machine, workspaceId: grant.workspace_id, actorId: grant.actor_user_id,
       identityId: principal.identity_id, scope: { projectId: grant.project_id, companyId: grant.company_id,
         ...(grant.location_id === null ? {} : { locationId: grant.location_id }) }, mode: body.operation, target: body.target ?? "workflow",
-      operation: body.operation === "read" ? "read" : body.request.operation, scopes: grant.scopes };
+      operation: body.operation === "read" ? "read" : body.request.operation, scopes: grant.scopes,...(body.target==="autonomy"?{resources:resources.map(g=>({companyId:g.company_id,locationId:g.location_id!,grantId:g.id,digest:grantDigest(g)}))}: {}) };
     return await withWebsiteSalesMachineAuthority(authority, async () => {
-      const command = body.operation === "read" ? null : body.target === "studio"
+      const command = body.operation === "read" ? null : body.target === "autonomy" ? (body.request.contractVersion===websiteSalesAdvisoryContract?websiteSalesAdvisoryCommandInput(session,body.request as WebsiteSalesAdvisoryCommand):body.request.contractVersion===websiteSalesCommerceContract?websiteSalesCommerceCommandInput(session,body.request as WebsiteSalesCommerceCommand):body.request.contractVersion===websiteSalesEnablementContract?websiteSalesEnablementCommandInput(session,body.request as WebsiteSalesEnablementCommand):body.request.contractVersion===websiteSalesConversationContract?websiteSalesConversationCommandInput(session,body.request as SalesConversationCommand):salesOperationsCommandInput(session,body.request as SalesOperationsCommand)) : body.target === "studio"
         ? websiteSalesStudioCommandInput(session, body.request as WebsiteSalesStudioCommand)
+        : body.target === "lifecycle" ? websiteSalesLifecycleCommandInput(session, body.request as WebsiteSalesLifecycleCommand)
         : websiteSalesIrelandCommandInput(session, body.request as WebsiteSalesIrelandCommand);
       const access = async (tx: TenantTransaction, fresh: AppSession) => {
         const revalidate = async () => {
           const current = await tx.queryOne<Grant>(grantSql, [principal.id, grant.id]);
           if (!current || grantDigest(current) !== grantDigest(grant)) denied();
           bind(current, body);
+          for(const originalResource of resources){const resource=await tx.queryOne<Grant>(grantSql,[principal.id,originalResource.id]);if(!resource||grantDigest(resource)!==grantDigest(originalResource))denied("SALES_RESOURCE_DENIED");bind(resource,{...body,request:{...body.request,companyId:resource.company_id,locationId:resource.location_id!}} as WebsiteSalesMachineRequest);}
           verifyDelegation(delegation, current, body, now());
           if (claims.expiresAt <= Math.floor(now().valueOf() / 1000)) denied("SALES_TOKEN_EXPIRED", 401);
         };
@@ -169,20 +224,27 @@ export async function handleWebsiteSalesMachine(request: Request, options: Websi
         if (await tx.queryOne("select nonce from crm_website_sales_machine_events where grant_id=$1 and nonce=$2", [grant.id, nonce])) denied("NONCE_REPLAY", 409);
         let result: Record<string, unknown>;
         if (body.operation === "execute") {
-          result = body.target === "studio"
+          result = body.target === "autonomy" ? (body.request.contractVersion===websiteSalesAdvisoryContract?await executeWebsiteSalesAdvisoryCommand(fresh,body.request as WebsiteSalesAdvisoryCommand,options):body.request.contractVersion===websiteSalesCommerceContract?await executeWebsiteSalesCommerceCommand(fresh,body.request as WebsiteSalesCommerceCommand,options):body.request.contractVersion===websiteSalesEnablementContract?compactWebsiteSalesOperationsReceipt(await executeWebsiteSalesEnablementCommand(fresh,body.request as WebsiteSalesEnablementCommand,options)):body.request.contractVersion===websiteSalesConversationContract?{...await executeWebsiteSalesConversationCommand(fresh,body.request as SalesConversationCommand,options),contractVersion:websiteSalesConversationContract,persisted:true}:compactWebsiteSalesOperationsReceipt(await executeSalesOperationsCommand(fresh,body.request as SalesOperationsCommand,options))) : body.target === "studio"
             ? { ...await executeWebsiteSalesStudioCommand(fresh, body.request as WebsiteSalesStudioCommand, options) }
+            : body.target === "lifecycle" ? { ...await executeWebsiteSalesLifecycleCommand(fresh, body.request as WebsiteSalesLifecycleCommand, options), contractVersion: websiteSalesLifecycleContract, persisted: true }
             : { ...await runWebsiteSalesIrelandCommand(fresh, body.request as WebsiteSalesIrelandCommand, options), contractVersion: websiteSalesIrelandContract, persisted: true };
         } else if (body.operation === "reconcile") {
-          if (body.target === "studio") {
+          if(body.target==="autonomy") {
+            const reconciled = body.request.contractVersion===websiteSalesAdvisoryContract?await reconcileWebsiteSalesAdvisoryCommand(fresh,body.request as WebsiteSalesAdvisoryCommand,options):body.request.contractVersion===websiteSalesCommerceContract?await reconcileWebsiteSalesCommerceCommand(fresh,body.request as WebsiteSalesCommerceCommand,options):body.request.contractVersion===websiteSalesEnablementContract?await reconcileWebsiteSalesEnablementCommand(fresh,body.request as WebsiteSalesEnablementCommand,options):body.request.contractVersion===websiteSalesConversationContract?await reconcileWebsiteSalesConversationCommand(fresh,body.request as SalesConversationCommand,options):await reconcileSalesOperationsCommand(fresh,body.request as SalesOperationsCommand,options);
+            result={...(body.request.contractVersion!==websiteSalesAdvisoryContract && body.request.contractVersion!==websiteSalesConversationContract && body.request.contractVersion!==websiteSalesCommerceContract && reconciled.status==="COMMITTED" && "data" in reconciled ? compactWebsiteSalesOperationsReceipt(reconciled, true) : reconciled),contractVersion:websiteSalesMachineContract};
+          }
+          else if (body.target === "studio") {
             const receipt = await reconcileWebsiteSalesStudioCommand(fresh, body.request as WebsiteSalesStudioCommand, options);
             result = { ...receipt, contractVersion: websiteSalesMachineContract,
               ...(receipt.status === "COMMITTED" ? { currentData: await readWebsiteSalesStudio(fresh, {
                 projectId: original.projectId, companyId: original.companyId, locationId: original.locationId!,
               }, options) } : {}) };
-          } else result = { ...await reconcileWebsiteSalesIrelandCommand(fresh, body.request as WebsiteSalesIrelandCommand, options), contractVersion: websiteSalesMachineContract };
+          } else if (body.target === "lifecycle") result = { ...await reconcileWebsiteSalesLifecycleCommand(fresh, body.request as WebsiteSalesLifecycleCommand, options), contractVersion: websiteSalesMachineContract };
+          else result = { ...await reconcileWebsiteSalesIrelandCommand(fresh, body.request as WebsiteSalesIrelandCommand, options), contractVersion: websiteSalesMachineContract };
         } else {
           const scope = { projectId: body.request.projectId, companyId: body.request.companyId, locationId: body.request.locationId };
-          result = body.target === "studio" ? { contractVersion: websiteSalesStudioContract, data: await readWebsiteSalesStudio(fresh, scope, options) }
+          result = body.target === "autonomy" ? (body.request.view==="advisory"?{contractVersion:websiteSalesAdvisoryContract,data:await readWebsiteSalesAdvisory(fresh,{...scope,workflowId:body.request.workflowId!},options)}:body.request.view==="commerce"?{contractVersion:websiteSalesCommerceContract,data:await readWebsiteSalesCommerce(fresh,{...scope,workflowId:body.request.workflowId!},options)}:body.request.view==="enablement"?{contractVersion:websiteSalesEnablementContract,data:await readWebsiteSalesEnablement(fresh,scope,options)}:body.request.view==="conversation"?{contractVersion:websiteSalesConversationContract,data:await readWebsiteSalesConversation(fresh,scope,options)}:{contractVersion:websiteSalesOperationsContract,data:await readSalesOperations(fresh,scope,options,body.request.view==="resource")}) : body.target === "studio" ? { contractVersion: websiteSalesStudioContract, data: await readWebsiteSalesStudio(fresh, scope, options) }
+            : body.target === "lifecycle" ? { contractVersion: websiteSalesLifecycleContract, data: await readWebsiteSalesLifecycle(fresh, scope, options) }
             : { contractVersion: websiteSalesIrelandContract, data: await getWebsiteSalesIrelandWorkflow(fresh, scope, options) };
         }
         // Any authority/TTL change after a lock wait rolls the entire business transaction back.
@@ -204,8 +266,8 @@ export async function handleWebsiteSalesMachine(request: Request, options: Websi
   } catch (error) {
     const known = error instanceof CrmCommandError || error instanceof CrmMachineAuthError || error instanceof KnowledgeCenterError;
     const sqlCode = error && typeof error === "object" && "code" in error ? String(error.code) : "";
-    return Response.json({ contractVersion: websiteSalesMachineContract, code: known || error instanceof WebsiteStudioError ? error.code : error instanceof ZodError ? "INVALID_STUDIO_PAYLOAD" : sqlCode === "42501" ? "SALES_ACCESS_DENIED" : "SALES_ACCESS_UNAVAILABLE" },
-      { status: known ? error.status : error instanceof ZodError ? 400 : error instanceof WebsiteStudioError ? 409 : sqlCode === "42501" ? 403 : ["23505", "40001", "40P01"].includes(sqlCode) ? 409 : 503,
+    return Response.json({ contractVersion: websiteSalesMachineContract, code: known || error instanceof WebsiteStudioError || error instanceof WebsiteSalesOperationsError ? error.code : error instanceof ZodError ? "INVALID_STUDIO_PAYLOAD" : sqlCode === "42501" ? "SALES_ACCESS_DENIED" : "SALES_ACCESS_UNAVAILABLE" },
+      { status: known ? error.status : error instanceof ZodError ? 400 : error instanceof WebsiteStudioError || error instanceof WebsiteSalesOperationsError ? 409 : sqlCode === "42501" ? 403 : ["23505", "40001", "40P01"].includes(sqlCode) ? 409 : 503,
         headers: { "Cache-Control": "private, no-store" } });
   }
 }

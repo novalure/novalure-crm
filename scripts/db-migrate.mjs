@@ -48,6 +48,12 @@ const manualCutoverVersions = new Set([
   "202_website_sales_ireland",
   "203_website_sales_machine",
   "204_website_sales_studio",
+  "205_website_sales_lifecycle",
+  "206_website_sales_operations",
+  "207_website_sales_conversations",
+  "208_website_sales_enablement",
+  "209_website_sales_commerce",
+  "210_website_sales_advisory",
   "212_mailbox_verified_microsoft_identity",
   "213_mailbox_contact_review",
   "057_bot_webhook_legacy_index_cutover",
@@ -80,6 +86,12 @@ const manualCutoverVersions = new Set([
 const migrationDependencies = new Map([
   ["203_website_sales_machine", "202_website_sales_ireland"],
   ["204_website_sales_studio", "202_website_sales_ireland"],
+  ["205_website_sales_lifecycle", ["203_website_sales_machine", "204_website_sales_studio"]],
+  ["206_website_sales_operations", "205_website_sales_lifecycle"],
+  ["207_website_sales_conversations", "206_website_sales_operations"],
+  ["208_website_sales_enablement", "207_website_sales_conversations"],
+  ["209_website_sales_commerce", "208_website_sales_enablement"],
+  ["210_website_sales_advisory", "209_website_sales_commerce"],
   ["213_mailbox_contact_review", "212_mailbox_verified_microsoft_identity"],
   ["052_validate_property_inventory_tenant_guards", "049_property_inventory_tenant_guards"],
   ["057_bot_webhook_legacy_index_cutover", "048_bot_webhook_integrity"],
@@ -631,11 +643,14 @@ export function resolveMigrationLedgerState({ ledgerRows, migrations }) {
     });
   }
 
-  for (const [version, requiredVersion] of migrationDependencies) {
-    if (appliedVersions.has(version) && !appliedVersions.has(requiredVersion)) {
-      throw new Error(
-        `Invalid migration ledger: ${version} is applied without required predecessor ${requiredVersion}`,
-      );
+  for (const [version, dependency] of migrationDependencies) {
+    const requiredVersions = Array.isArray(dependency) ? dependency : [dependency];
+    for (const requiredVersion of requiredVersions) {
+      if (appliedVersions.has(version) && !appliedVersions.has(requiredVersion)) {
+        throw new Error(
+          `Invalid migration ledger: ${version} is applied without required predecessor ${requiredVersion}`,
+        );
+      }
     }
   }
 
@@ -803,8 +818,9 @@ export function createMigrationPlan({ allowManualCutover, ledgerRows, migrations
         `Refusing manual cutover migration ${migration.version}: repeat with both --only and --allow-manual-cutover after its documented gates pass`,
       );
     }
-    const requiredMigration = migrationDependencies.get(migration.version);
-    if (requiredMigration && !appliedVersions.has(requiredMigration)) {
+    const dependency = migrationDependencies.get(migration.version);
+    const requiredMigrations = Array.isArray(dependency) ? dependency : dependency ? [dependency] : [];
+    for (const requiredMigration of requiredMigrations) if (!appliedVersions.has(requiredMigration)) {
       throw new Error(
         `Refusing migration ${migration.version}: required predecessor ${requiredMigration} is not checksummed in the ledger`,
       );

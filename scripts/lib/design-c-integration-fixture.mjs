@@ -23,7 +23,9 @@ export async function startDesignCIntegrationDatabase({
   accountLanguagePreference = false,
   bookingSetup = false,
   currentBrowser = false,
+  currentApplicationSchema = false,
 } = {}) {
+  if (currentApplicationSchema) throw new Error("Current full application schema is not bound in this selected-originals fixture; no inherited124 migration manifest is accepted");
   const cluster = await startLocalSalesDb();
   let owner, bootstrap, runtime;
   try {

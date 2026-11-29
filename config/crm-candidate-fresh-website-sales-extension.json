@@ -1,0 +1,53 @@
+{
+  "format": "crm-candidate-source-extension-v1",
+  "id": "WEBSITE_SALES_ADVISORY_210",
+  "scope": "Existing isolated Sales fixtures only; no fresh project, resource creation or execution inventory",
+  "baseSourceRevision": "0912515f7c337e975194e9604018f2060da0b40b",
+  "forward": [
+    {
+      "path": "migrations/202_website_sales_ireland.sql",
+      "sha256": "683d3f5387baaa7f06583058f04766cdf15cb3ec112ad7f4118b64a414eb8a19",
+      "manual": true
+    },
+    {
+      "path": "migrations/203_website_sales_machine.sql",
+      "sha256": "5abbe6f37a87d94b14da5b9361c1c8f9fd23bc8af3a9b29a463338a06d62cbec",
+      "manual": true
+    },
+    {
+      "path": "migrations/204_website_sales_studio.sql",
+      "sha256": "1f87253407d64a75eb1586717ee5e813489e7694acb3c945d8922c25754e0064",
+      "manual": true
+    },
+    {
+      "path": "migrations/205_website_sales_lifecycle.sql",
+      "sha256": "18b4ef5699dacc551a1da8f6cd59009fa0cccb46d17b3d10b833584b6e988202",
+      "manual": true
+    },
+    {
+      "path": "migrations/206_website_sales_operations.sql",
+      "sha256": "f4c934ca587cf3b531ec17259cb63842b4bfcf787f412afd557163894d3f236a",
+      "manual": true
+    },
+    {
+      "path": "migrations/207_website_sales_conversations.sql",
+      "sha256": "e383b4fbc96d5a7b21a52ed8e68c2144cbbdea27d9008bfe5701ffa8744a6429",
+      "manual": true
+    },
+    {
+      "path": "migrations/208_website_sales_enablement.sql",
+      "sha256": "3612653e537b521d0a930dcac9e9cdb228338c7a5c31755b2e18a1b1d1e9fd46",
+      "manual": true
+    },
+    {
+      "path": "migrations/209_website_sales_commerce.sql",
+      "sha256": "3b8c8dd003bdbc335f3a9ddc482e8253029dda8e522b91320b90211e82e95aa7",
+      "manual": true
+    },
+    {
+      "path": "migrations/210_website_sales_advisory.sql",
+      "sha256": "0bfee33a70c03a0027a97d58ecf1d926924fb8af08e7ee4661bdba263eb089fe",
+      "manual": true
+    }
+  ]
+}

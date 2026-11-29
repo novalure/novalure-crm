@@ -14,8 +14,14 @@ let log;
 let readyForStop = false;
 let stopRequested = false;
 let cleanup;
-const serveBuiltApplication = process.argv.includes("--built");
-const designCIntegration = process.argv.includes("--design-c");
+const websiteSalesAdvisory = process.argv.includes("--website-sales-advisory");
+const websiteSalesCommerce = websiteSalesAdvisory || process.argv.includes("--website-sales-commerce");
+const websiteSalesOperations = websiteSalesCommerce || process.argv.includes("--website-sales-operations");
+const websiteSalesLifecycle = websiteSalesOperations || process.argv.includes("--website-sales-lifecycle");
+const websiteSalesStudio = websiteSalesLifecycle || process.argv.includes("--website-sales-studio");
+const websiteSalesWorkbench = websiteSalesStudio || process.argv.includes("--website-sales-workbench");
+const serveBuiltApplication = websiteSalesOperations || process.argv.includes("--built");
+const designCIntegration = websiteSalesOperations || process.argv.includes("--design-c");
 const livelistedIntegration = process.argv.includes("--livelisted");
 const propertyAssignmentRegression = process.argv.includes("--property-assignment-regression");
 
@@ -72,6 +78,10 @@ process.stdin.on("end", requestStop);
 process.stdin.resume();
 
 try {
+  if (websiteSalesWorkbench && (!designCIntegration || !serveBuiltApplication)) throw new Error("Website Sales browser QA requires the optimized build and its isolated application schema");
+  // The Donor124 full-schema adapter is absent here. Keep the existing selected-originals
+  // mode honest; never ignore these flags and seed an unrelated browser fixture.
+  if (websiteSalesWorkbench) throw new Error("Website Sales rendered QA source dependency is not bound: currentBrowser selected originals are preserved; the old full-application manifest is not installed. Existing isolated component fixtures remain available.");
   for (const name of [".env.local", ".env.production.local", ".env.development.local", ".env.production", ".env.development", ".env"]) {
     try { await access(name); throw new Error("Refusing to run browser QA in a checkout with environment files"); }
     catch (error) { if (error.code !== "ENOENT") throw error; }

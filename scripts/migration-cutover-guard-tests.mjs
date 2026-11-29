@@ -756,6 +756,24 @@ test("Website Sales schema requires explicit cutovers and the checksummed 202 pr
   }
 });
 
+test("Website Sales family cutovers cannot run automatically or bypass their checksummed predecessor chain", () => {
+  const versions = ['202_website_sales_ireland', '203_website_sales_machine', '204_website_sales_studio',
+    '205_website_sales_lifecycle', '206_website_sales_operations', '207_website_sales_conversations',
+    '208_website_sales_enablement', '209_website_sales_commerce', '210_website_sales_advisory'];
+  const migrations = versions.map(version => migration(version, 'sha-' + version, { manualCutover: isManualCutoverVersion(version) }));
+  const baseline = [ledgerRow('041_schema_ledger_baseline', 'baseline')];
+  assert.deepEqual(createMigrationPlan({ ledgerRows: baseline, migrations, only: '' }), []);
+  for (let index = 3; index < migrations.length; index++) {
+    const item = migrations[index];
+    const predecessors = migrations.slice(0, index).map(row => ledgerRow(row.version, row.checksum));
+    assert.throws(() => createMigrationPlan({ ledgerRows: [...baseline, ...predecessors], migrations, only: item.version }), /Refusing manual cutover/);
+    assert.throws(() => createMigrationPlan({ allowManualCutover: true, ledgerRows: baseline, migrations, only: item.version }), /required predecessor/);
+    const corrupt = predecessors.map((row, position) => position === predecessors.length - 1 ? { ...row, checksum: 'wrong-checksum' } : row);
+    assert.throws(() => createMigrationPlan({ allowManualCutover: true, ledgerRows: [...baseline, ...corrupt], migrations, only: item.version }), /checksum/i);
+    assert.deepEqual(createMigrationPlan({ allowManualCutover: true, ledgerRows: [...baseline, ...predecessors], migrations, only: item.version }), [item]);
+  }
+});
+
 test("Studio Production selects only explicit 100 on 096; default plans cannot activate Preview or calendar migrations", () => {
   const actualManual=new Set([...runner.match(/const manualCutoverVersions = new Set\(\[([\s\S]*?)\]\)/)[1].matchAll(/"([^"]+)"/g)].map(match=>match[1]));
   const versions=["097_studio_sales_calendar_bridge","098_studio_enquiry_handoff","099_studio_enquiry_public_launch","100_studio_enquiry_production"];
