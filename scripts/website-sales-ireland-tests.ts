@@ -6,6 +6,7 @@ import type { AppSession } from "../src/lib/auth/session";
 import { getRolePermissions } from "../src/lib/auth/permissions";
 import { getProductRoleCapabilities } from "../src/lib/product-model";
 import type { TenantPool } from "../src/lib/db/tenant-client";
+import { withCrmRead } from "../src/lib/crm-command";
 import { executeOfferCommand } from "../src/lib/db/offer-repositories";
 import { getWebsiteSalesIrelandWorkflow, runWebsiteSalesIrelandCommand, websiteSalesIrelandContract, type WebsiteSalesIrelandCommand } from "../src/lib/db/website-sales-ireland-repositories";
 import { startLocalSalesDb, applySalesSchema } from "./lib/local-sales-db.mjs";
@@ -14,9 +15,28 @@ test("Website Sales Ireland uses canonical CRM rows, durable evidence, scoped tr
   const db = await startLocalSalesDb();
   try {
     await applySalesSchema(db, { maxMigrationNumber: 90 });
-    await db.admin.query("begin");
-    await db.admin.query(await readFile("migrations/202_website_sales_ireland.sql", "utf8"));
-    await db.admin.query("commit");
+    // Fixture-only membership supplies ownership of the disposable predecessor
+    // objects. SUPERUSER/BYPASSRLS are not inherited through role membership.
+    // No production role or tenant-runtime privilege is changed by this setup.
+    await db.admin.query("create role website_sales_schema_installer nologin nosuperuser nobypassrls inherit");
+    await db.admin.query("grant qa_admin to website_sales_schema_installer");
+    const installer = await db.admin.connect();
+    try {
+      await installer.query("begin");
+      await installer.query("set local role website_sales_schema_installer");
+      const owner = (await installer.query("select rolsuper,rolbypassrls from pg_roles where rolname=current_user")).rows[0];
+      assert.deepEqual(owner, { rolsuper: false, rolbypassrls: false });
+      await installer.query(await readFile("migrations/202_website_sales_ireland.sql", "utf8"));
+      await installer.query("commit");
+    } catch (error) { await installer.query("rollback"); throw error; }
+    finally { installer.release(); }
+    const replyOwner = (await db.admin.query(`select r.rolname,r.rolsuper,r.rolbypassrls,c.relforcerowsecurity,
+      has_table_privilege($1,'public.conversations','SELECT') as runtime_can_read_messages
+      from pg_proc p join pg_roles r on r.oid=p.proowner cross join pg_class c
+      where p.oid='public.crm_website_sales_has_reply(uuid,uuid,uuid,timestamptz)'::regprocedure
+        and c.oid='public.contacts'::regclass`, [db.role])).rows[0];
+    assert.deepEqual(replyOwner, { rolname: 'website_sales_schema_installer', rolsuper: false, rolbypassrls: false,
+      relforcerowsecurity: true, runtime_can_read_messages: false });
     const ids = { workspace: randomUUID(), otherWorkspace: randomUUID(), actor: randomUUID(), otherActor: randomUUID(), project: randomUUID(), otherProject: randomUUID(), company: randomUUID(), otherCompany: randomUUID(), contact: randomUUID(), pipeline: randomUUID(), qualifiedStage: randomUUID() };
     await db.admin.query("insert into workspaces(id,name,operating_model,customer_type) values($1,'Synthetic internal Sales','novalure_internal','novalure_internal'),($2,'Other internal tenant','novalure_internal','novalure_internal')", [ids.workspace, ids.otherWorkspace]);
     await db.admin.query("insert into workspace_users(id,workspace_id,name,email,role,product_role) values($1,$2,'Synthetic Sales','sales@example.invalid','agent','novalure_sales'),($3,$4,'Other Sales','other@example.invalid','agent','novalure_sales')", [ids.actor, ids.workspace, ids.otherActor, ids.otherWorkspace]);
@@ -70,6 +90,23 @@ test("Website Sales Ireland uses canonical CRM rows, durable evidence, scoped tr
     };
     const offerContent = () => ({ subject: "Website proposal draft", recipientName: "Existing synthetic contact", recipientEmail: "existing@example.invalid", scope: "Website diagnosis and design", paymentPlan: "For owner review", discounts: "None", specialTerms: "Draft only", riskComplianceNotes: "No contact authority granted", terms: "Subject to owner approval", validUntil: new Date(Date.now() + 86400000).toISOString(), currency: "EUR", taxBasis: "NET", items: [{ description: "Website project", quantity: 1, unitNetCents: 250000 }] });
 
+    await t.test("non-bypass reply verifier keeps current project scope and exposes no conversation rows", async () => {
+      const signal = (actor = session, workspace = ids.workspace, project = ids.project, contact = ids.contact) =>
+        withCrmRead(actor, tx => tx.queryOne<{ replied: boolean }>(
+          'select crm_website_sales_has_reply($1,$2,$3,now()-interval \'1 day\') as replied', [workspace, project, contact]), options);
+      assert.equal((await signal())?.replied, false);
+      await assert.rejects(signal(session, ids.otherWorkspace, ids.otherProject), { code: '42501' });
+      await assert.rejects(signal(session, ids.workspace, ids.project, randomUUID()), { code: '42501' });
+      await assert.rejects(withCrmRead(session, tx => tx.query('select * from conversations'), options), { code: '42501' });
+      const userId = randomUUID();
+      await db.admin.query("insert into workspace_users(id,workspace_id,name,email,role,product_role) values($1,$2,'Synthetic nonmanager','nonmanager@example.invalid','agent','novalureServiceOps')", [userId, ids.workspace]);
+      const nonmanager: AppSession = { ...session, userId, productRole: 'novalureServiceOps', productPermissions: getProductRoleCapabilities('novalureServiceOps') };
+      await assert.rejects(signal(nonmanager), { code: '42501' });
+      await db.admin.query('insert into project_pipeline_permissions(workspace_id,project_id,user_id,can_read,can_edit_deals) values($1,$2,$3,true,false)', [ids.workspace, ids.project, userId]);
+      assert.equal((await signal(nonmanager))?.replied, false);
+      await db.admin.query('update project_pipeline_permissions set can_read=false where workspace_id=$1 and project_id=$2 and user_id=$3', [ids.workspace, ids.project, userId]);
+      await assert.rejects(signal(nonmanager), { code: '42501' });
+    });
     await t.test("registered branch identity is durable, deduplicated by company/address and independent of domain", async () => {
       const first = await register("1 Test Street, Dublin, Ireland");
       const same = await register(" 1   Test Street, Dublin, Ireland ");

@@ -1,6 +1,6 @@
 import { z } from 'zod';
-import { websiteProspectIdentitySchema } from './website-prospect.js';
-import { canonicalWebsiteStudioDigest } from './website-sales-studio.js';
+import { websiteProspectIdentitySchema } from './website-prospect';
+import { canonicalWebsiteStudioDigest } from './website-sales-studio';
 
 export const websiteSalesConversationContract = 'website-sales-conversation-v1' as const;
 export const websiteSalesConversationTopicSchema = z.enum(['SERVICES', 'SCOPE', 'PRICE', 'DISCOUNT', 'TIMING', 'PROCESS', 'PROOF', 'PRIVACY',

@@ -1,12 +1,12 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { decideWebsiteInvestment, qualifyWebsiteProspect, websiteProspectIdentitySchema,
-  type WebsiteInvestmentInput, type WebsiteProspectIdentity, type WebsiteProspectInput } from './website-prospect.js';
-import { demoProfileBindingSchema } from './website-sales-enablement-types.js';
-import { WebsiteStudioError } from './website-sales-studio-error.js';
-export { WebsiteStudioError } from './website-sales-studio-error.js';
+  type WebsiteInvestmentInput, type WebsiteProspectIdentity, type WebsiteProspectInput } from './website-prospect';
+import { demoProfileBindingSchema } from './website-sales-enablement-types';
+import { WebsiteStudioError } from './website-sales-studio-error';
+export { WebsiteStudioError } from './website-sales-studio-error';
 import { parseStudioCustomerBrief, parseStudioDemoProfileSnapshot, renderWebsiteSalesBrandedDemo, studioCustomerBriefSchema, studioCustomerBriefValidUntil, studioDemoProfileSnapshotSchema, studioDemoProfileValidUntil,
-  studioProfileRasterAssets, studioRasterAssetSchema, type StudioCustomerBrief, type StudioResolvedDemoProfile } from './website-sales-studio-brand.js';
+  studioProfileRasterAssets, studioRasterAssetSchema, type StudioCustomerBrief, type StudioResolvedDemoProfile } from './website-sales-studio-brand';
 
 export const websiteStudioContract = 'website-sales-studio-v1' as const;
 const sha = z.hash('sha256');

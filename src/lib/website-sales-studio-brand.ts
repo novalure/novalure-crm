@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
-import { canonicalEnablementRecordSchema, customerBriefSchema, demoProfileSchema, enablementAssetMetadataSchema, referenceCaseSchema, referenceReviewSchema } from './website-sales-enablement-types.js';
-import { websiteSalesEnablementRecordDigest } from './website-sales-enablement.js';
-import { WebsiteStudioError } from './website-sales-studio-error.js';
-import type { WebsiteConceptArtifact } from './website-sales-studio.js';
-import type { WebsiteProspectIdentity } from './website-prospect.js';
+import { canonicalEnablementRecordSchema, customerBriefSchema, demoProfileSchema, enablementAssetMetadataSchema, referenceCaseSchema, referenceReviewSchema } from './website-sales-enablement-types';
+import { websiteSalesEnablementRecordDigest } from './website-sales-enablement';
+import { WebsiteStudioError } from './website-sales-studio-error';
+import type { WebsiteConceptArtifact } from './website-sales-studio';
+import type { WebsiteProspectIdentity } from './website-prospect';
 
 export const studioDemoProfileSnapshotSchema = z.strictObject({ profile: canonicalEnablementRecordSchema(demoProfileSchema),
   references: z.array(z.strictObject({ record: canonicalEnablementRecordSchema(referenceCaseSchema), review: referenceReviewSchema })).max(5),

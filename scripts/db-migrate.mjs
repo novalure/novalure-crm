@@ -45,6 +45,9 @@ const reviewedNumber108Checksums = new Map([
   ["108_universal_booking", "97c2ce591e021467262e1ed5b54485e985f9cb0004f0df52dd8caf77e6ab6b56"],
 ]);
 const manualCutoverVersions = new Set([
+  "202_website_sales_ireland",
+  "203_website_sales_machine",
+  "204_website_sales_studio",
   "212_mailbox_verified_microsoft_identity",
   "213_mailbox_contact_review",
   "057_bot_webhook_legacy_index_cutover",
@@ -75,6 +78,8 @@ const manualCutoverVersions = new Set([
   "114_customer_workspace_provisioning",
 ]);
 const migrationDependencies = new Map([
+  ["203_website_sales_machine", "202_website_sales_ireland"],
+  ["204_website_sales_studio", "202_website_sales_ireland"],
   ["213_mailbox_contact_review", "212_mailbox_verified_microsoft_identity"],
   ["052_validate_property_inventory_tenant_guards", "049_property_inventory_tenant_guards"],
   ["057_bot_webhook_legacy_index_cutover", "048_bot_webhook_integrity"],

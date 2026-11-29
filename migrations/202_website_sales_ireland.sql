@@ -100,9 +100,26 @@ grant update on crm_website_sales_workflows to novalure_tenant_app;
 
 -- The legacy conversations table intentionally has no generic tenant-runtime SELECT.
 -- Expose only a stop signal for one already accessible internal contact, never content.
--- row_security=off raises if a future RLS policy would hide a possible reply.
+-- FORCE RLS applies to a non-BYPASSRLS installer owner too. Its SELECT policies
+-- retain the caller's tenant/project/classification checks; runtime gets no new
+-- table privilege. The function below additionally binds the exact contact.
+do $reply_owner$
+declare relation text;
+begin
+  if current_user in ('public','novalure_app','novalure_tenant_app') then
+    raise exception using errcode='42501',message='Protected schema owner required';
+  end if;
+  foreach relation in array array['contacts','conversations'] loop
+    execute format('create policy website_sales_reply_owner on public.%I for select to %I using (
+      workspace_id=nullif(current_setting(''app.tenant_id'',true),'''')::uuid
+      and public.crm_classification_allowed(workspace_id,''NOVALURE_INTERNAL'',''crm_sales'')
+      and public.crm_project_access(workspace_id,project_id,false) and (%s))',relation,current_user,
+      case when relation='contacts' then 'data_classification=''NOVALURE_INTERNAL'' and data_purpose=''crm_sales''' else 'true' end);
+  end loop;
+end $reply_owner$;
+
 create function crm_website_sales_has_reply(p_workspace uuid,p_project uuid,p_contact uuid,p_since timestamptz)
-returns boolean language plpgsql security definer set search_path=pg_catalog,public,pg_temp set row_security=off as $$
+returns boolean language plpgsql security definer set search_path=pg_catalog,public,pg_temp set row_security=on as $$
 begin
   if p_workspace is distinct from nullif(current_setting('app.tenant_id',true),'')::uuid
     or p_since is null
