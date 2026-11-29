@@ -218,6 +218,10 @@ jobs:
         if: steps.scope.outputs.profile != 'LOW'
         run: npm run test:website-sales-ingestion
 
+      - name: Website Sales source, authority and internal draft boundaries
+        if: steps.scope.outputs.profile != 'LOW'
+        run: npm run test:website-sales-core
+
       - name: Confirmed Studio enquiry and private attachment handoff
         if: steps.scope.outputs.profile != 'LOW'
         run: npm run test:studio-enquiry
