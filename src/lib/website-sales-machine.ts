@@ -172,9 +172,12 @@ export async function handleWebsiteSalesMachine(request: Request, options: Websi
     const bearer = getCrmMachineBearer(request.headers);
     if (!bearer) denied("SALES_ACCESS_DENIED", 401);
     const claims = await verifyCrmMachineToken(bearer, options.machineAuth);
-    const principal = (await queryAuthenticationRows<Principal>(principalSql,
-      [claims.issuer, claims.audience, claims.projectId, claims.ownerId, claims.subject, claims.workspaceId, claims.environment], options))[0];
-    if (!principal || principal.workspace_id !== claims.workspaceId) denied();
+    const principals = await queryAuthenticationRows<Principal>(principalSql,
+      [claims.issuer, claims.audience, claims.projectId, claims.ownerId, claims.subject, claims.workspaceId, claims.environment], options);
+    // Never select an arbitrary/"latest" principal if target integrity drifted.
+    if (principals.length !== 1) denied();
+    const principal = principals[0]!;
+    if (principal.workspace_id !== claims.workspaceId) denied();
     const delegation = parseDelegation(request.headers.get("x-evelyn-delegation"));
     const body = parseRequest(await readKnowledgeJson(request, ["contractVersion", "target", "operation", "request"], 131072));
     const grant = (await queryAuthenticationRows<Grant>(grantSql, [principal.id, delegation.grantId], options))[0];

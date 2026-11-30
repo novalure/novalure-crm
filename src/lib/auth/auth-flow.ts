@@ -159,7 +159,7 @@ async function findIdentityMemberships(email: string) {
         on wu.auth_identity_id = identity.id
        and wu.status = 'active'
       left join workspaces w on w.id = wu.workspace_id
-      where identity.normalized_email = $1
+      where identity.normalized_email = $1 and identity.identity_purpose = 'human'
       order by w.name asc nulls last, wu.id asc nulls last
     `,
     [email],
@@ -192,7 +192,7 @@ async function findMembership(authIdentityId: string, workspaceUserId: string) {
       join workspace_users wu on wu.auth_identity_id = identity.id
       join workspaces w on w.id = wu.workspace_id
       where identity.id = $1
-        and identity.credential_state = 'active'
+        and identity.credential_state = 'active' and identity.identity_purpose = 'human'
         and wu.id = $2
         and wu.status = 'active'
       limit 1
@@ -371,7 +371,7 @@ async function getChallenge(cookieHeader: string | null | undefined) {
         and challenge.used_at is null
         and challenge.expires_at > now()
         and challenge.attempts < challenge.max_attempts
-        and identity.credential_state = 'active'
+        and identity.credential_state = 'active' and identity.identity_purpose = 'human'
       limit 1
     `,
     [hashOpaqueToken(token)],

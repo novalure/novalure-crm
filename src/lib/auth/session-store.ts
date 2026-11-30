@@ -77,7 +77,7 @@ export async function createPersistedSession(input: {
         join workspace_users wu on wu.auth_identity_id = identity.id
         join workspaces w on w.id = wu.workspace_id
         where identity.id = $2
-          and identity.credential_state = 'active'
+          and identity.credential_state = 'active' and identity.identity_purpose = 'human'
           and wu.id = $3
           and wu.workspace_id = $8
           and wu.status = 'active'
@@ -171,7 +171,7 @@ export async function readPersistedSession(cookieHeader: string | null | undefin
         where session.token_hash = $1
           and session.revoked_at is null
           and session.expires_at > now()
-          and identity.credential_state = 'active'
+          and identity.credential_state = 'active' and identity.identity_purpose = 'human'
           and wu.auth_identity_id = identity.id
           and wu.workspace_id = session.workspace_id
           and wu.status = 'active'
@@ -249,7 +249,7 @@ export async function touchPersistedRequestSession(cookieHeader: string | null |
         and session.revoked_at is null
         and session.expires_at > now()
         and identity.id = session.auth_identity_id
-        and identity.credential_state = 'active'
+        and identity.credential_state = 'active' and identity.identity_purpose = 'human'
         and membership.id = session.workspace_user_id
         and membership.auth_identity_id = identity.id
         and membership.workspace_id = session.workspace_id
@@ -321,7 +321,7 @@ export async function rotatePersistedRequestSession(input: {
           and session.revoked_at is null
           and session.expires_at > now()
           and identity.id = session.auth_identity_id
-          and identity.credential_state = 'active'
+          and identity.credential_state = 'active' and identity.identity_purpose = 'human'
           and wu.id = session.workspace_user_id
           and wu.auth_identity_id = identity.id
           and wu.workspace_id = session.workspace_id

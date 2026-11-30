@@ -644,6 +644,15 @@ function getInviteEmailCopy(language: string, setupUrl: string) {
   };
 }
 
+// This lookup is a friendly preflight only; the immutable purpose/credential
+// constraints and member trigger close races with ordinary invitations.
+async function allowsHumanIdentityMutation(email: string) {
+  const row = await queryOne<{ allowed: boolean }>(
+    "select not exists(select 1 from auth_identities where normalized_email=$1 and identity_purpose<>'human') as allowed",
+    [email.trim().toLowerCase()]);
+  return row?.allowed === true;
+}
+
 export async function inviteWorkspaceUser(input: {
   email?: unknown;
   language?: string;
@@ -665,6 +674,7 @@ export async function inviteWorkspaceUser(input: {
 
   const email = normalizeInviteEmail(input.email);
   if (!email) return { ok: false as const, reason: "Valid email is required" };
+  if (!(await allowsHumanIdentityMutation(email))) return { ok: false as const, reason: "Workspace user changes are unavailable for this identity", status: 403 };
 
   const role = normalizeWorkspaceRole(input.role) ?? "assistant";
   const productRole = isProductRole(input.productRole) ? input.productRole : "viewer";
@@ -852,6 +862,7 @@ export async function updateWorkspaceUserAccess(input: {
     [input.userId, input.session.workspaceId],
   );
   if (!existing) return { ok: false as const, reason: "Workspace user not found" };
+  if (!(await allowsHumanIdentityMutation(existing.email))) return { ok: false as const, reason: "Workspace user changes are unavailable for this identity", status: 403 };
 
   const role = normalizeWorkspaceRole(input.role) ?? existing.role;
   const productRole = isProductRole(input.productRole) ? input.productRole : existing.productRole;

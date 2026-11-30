@@ -211,6 +211,25 @@ export async function applySalesSchema(db, {
       client.release();
     }
   }
+  // The current human-auth queries require the additive purpose discriminator.
+  // Apply its exact auth-only source after the real 056 predecessor, independently
+  // of the private Sales owner/provisioner stages. No numeric ledger row is made.
+  if (applied.includes("056_auth_identity_sessions_mfa.sql")) {
+    const name = "staged/website_sales_service_identity_schema.sql";
+    const sql = await readFile(path.join("migrations", name), "utf8");
+    const client = await db.admin.connect();
+    try {
+      await client.query("begin");
+      await client.query(sql);
+      await client.query("commit");
+      applied.push(name);
+    } catch (error) {
+      await client.query("rollback");
+      throw new Error(`Local auth schema stage ${name} failed: ${error.message}`, { cause: error });
+    } finally {
+      client.release();
+    }
+  }
   await db.admin.query(`grant usage on schema public to ${db.role}`);
   await db.admin.query(`grant select on workspaces, workspace_users, project_pipeline_permissions to ${db.role}`);
   await writeFile(path.join(db.directory, "migration-evidence.json"), JSON.stringify({ mode: "local-sales-only", optionalRagExcluded: true, excluded: [{ migration: "062_private_media_contract_cutover.sql", reason: "Manual media cutover uses its separately tested append-only redaction compatibility path" }, { migration: "091_production_runtime_forced_rls_cutover.sql", reason: "Production-pinned manual cutover is covered by the dedicated PostgreSQL and Neon rehearsal proofs" }, { migration: "111_booking_public_channels.sql", reason: "Requires the deliberately omitted 096 gateway and 100 Studio predecessors; unchanged SQL is applied by the dedicated booking and production-upgrade fixtures" }, { pattern: "*_rollback.sql", reason: "Rollback scripts are not forward migrations" }], applied }, null, 2));
