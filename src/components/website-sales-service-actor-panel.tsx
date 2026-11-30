@@ -2,6 +2,8 @@
 
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import type { Project } from "@/lib/crm-types";
+import { WebsiteSalesServiceProjectWritePanel } from "@/components/website-sales-service-project-write-panel";
+import { getServiceProjectWritePending } from "@/lib/website-sales-service-project-write-client";
 import { eligibleServiceActorScope, getServiceActorPending, provisionSalesServiceActor, reconcileSalesServiceActor,
   ServiceActorClientError, type ServiceActorFields, type ServiceActorScope } from "@/lib/website-sales-service-actor-client";
 
@@ -15,6 +17,8 @@ export function WebsiteSalesServiceActorPanel({ workspaceId, actorId, sessionWor
   const [draft, setDraft] = useState<ServiceActorFields>({ projectId: available.some(project => project.id === contextProjectId) ? contextProjectId! : "",
     email: "", name: "", authorityReference: "" });
   const pending = getServiceActorPending(scope);
+  const [permissionBusy, setPermissionPending] = useState(false);
+  const permissionPending = permissionBusy || Boolean(getServiceProjectWritePending(scope));
   const [working, setWorking] = useState(false);
   const [message, setMessage] = useState<"saved" | "denied" | "unknown" | "notFound" | null>(null);
   const mounted = useRef(true), controller = useRef<AbortController | null>(null);
@@ -24,7 +28,7 @@ export function WebsiteSalesServiceActorPanel({ workspaceId, actorId, sessionWor
   }, [scope]);
   if (!eligibleServiceActorScope(scope)) return null;
   const value = pending?.fields ?? draft;
-  const canSubmit = !working && !pending && message !== "saved" && available.some(project => project.id === draft.projectId);
+  const canSubmit = !working && !pending && !permissionPending && message !== "saved" && available.some(project => project.id === draft.projectId);
   const fieldClass = "min-h-11 w-full rounded-md border border-stone-300 bg-white px-3 py-2 text-sm text-slate-950 disabled:bg-stone-100";
   const buttonClass = "min-h-11 rounded-md border border-stone-300 px-4 py-2 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-50";
   function change(field: keyof ServiceActorFields, next: string) {
@@ -63,7 +67,7 @@ export function WebsiteSalesServiceActorPanel({ workspaceId, actorId, sessionWor
       ? "Ein ursprünglicher Vorgang ist nicht in diesem Kontext verfügbar. Zum ursprünglichen Konto-, Workspace- und Projektkontext zurückkehren; keine neue Anlage starten."
       : "An original request is unavailable in this context. Return to its original account, workspace and project context; do not start a new request."}</p> : null}
     <form onSubmit={submit} className="space-y-4">
-      <fieldset disabled={working || Boolean(pending)} className="grid gap-4 sm:grid-cols-2">
+      <fieldset disabled={working || Boolean(pending) || permissionPending} className="grid gap-4 sm:grid-cols-2">
         <label className="grid gap-1 text-sm font-medium" htmlFor={id + "-project"}>{de ? "Projekt" : "Project"}
           <select id={id + "-project"} required value={value.projectId} onChange={event => change("projectId", event.target.value)} className={fieldClass}>
             <option value="">{de ? "Vorhandenes Projekt wählen" : "Choose an existing project"}</option>
@@ -76,8 +80,10 @@ export function WebsiteSalesServiceActorPanel({ workspaceId, actorId, sessionWor
         <label className="grid gap-1 text-sm font-medium" htmlFor={id + "-authority"}>{de ? "Autoritätsreferenz" : "Authority reference"}
           <input id={id + "-authority"} required maxLength={200} autoComplete="off" value={value.authorityReference} onChange={event => change("authorityReference", event.target.value)} className={fieldClass} /></label>
       </fieldset>
-      {!pending ? <button type="submit" disabled={!canSubmit} className={buttonClass + " bg-slate-950 text-white"}>{working ? (de ? "Wird geprüft …" : "Checking …") : (de ? "Dienstkonto anlegen" : "Create service account")}</button> : null}
+      {!pending && !permissionPending ? <button type="submit" disabled={!canSubmit} className={buttonClass + " bg-slate-950 text-white"}>{working ? (de ? "Wird geprüft …" : "Checking …") : (de ? "Dienstkonto anlegen" : "Create service account")}</button> : null}
     </form>
     {pending ? <button type="button" className={buttonClass} disabled={working || pending.state !== "UNKNOWN"} onClick={() => void run(true)}>{de ? "Ursprünglichen Vorgang abgleichen" : "Reconcile original request"}</button> : null}
+    <WebsiteSalesServiceProjectWritePanel {...scope} projects={projects} language={language}
+      blockedByProvision={working || Boolean(pending)} onPendingChange={setPermissionPending} />
   </section>;
 }

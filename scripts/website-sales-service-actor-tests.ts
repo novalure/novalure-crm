@@ -10,6 +10,8 @@ import { createMembershipPasswordResetLink, requestPasswordReset } from "../src/
 import { inviteSettingsWorkspaceUser, updateSettingsWorkspaceUser } from "../src/lib/db/settings-access-repositories";
 import { provisionWebsiteSalesServiceActor, type ServiceActorProvisionInput } from "../src/lib/db/website-sales-service-actor-repository";
 import type { TenantPool } from "../src/lib/db/tenant-client";
+import type { ServiceProjectWriteInput } from "../src/lib/db/website-sales-service-project-write-repository";
+import type { ServiceProjectPermission } from "../src/lib/website-sales-service-project-write-client";
 import type { PoolClient } from "pg";
 import { crmPayloadDigest } from "../src/lib/crm-command";
 import { CRM_MACHINE_AUDIENCE, CRM_MACHINE_ENVIRONMENT, CRM_MACHINE_ISSUER, CRM_MACHINE_OWNER_ID,
@@ -26,7 +28,7 @@ const statusCode = (error: unknown) => error && typeof error === "object" && "st
 // Source-only prepared test. Execute only through the ordinary isolated CI entry
 // after Root applies this patch and the exact shared auth-schema fixture hook.
 test("service identities: real cookie/MFA/CSRF provisioner, restricted owners, atomic purpose and replay fences", { timeout: 240_000 }, async t => {
-  const f = await startServiceActorProfileFixture();
+  const f = await startServiceActorProfileFixture({ serviceProjectWrite: true });
   const envNames = ["DATABASE_URL", "NODE_ENV", "CRM_LOCAL_TEST_DATABASE", "NOVALURE_SESSION_SECRET", "NOVALURE_APP_ORIGIN", "NOVALURE_AUTH_STRICT", "NOVALURE_AUTH_ENCRYPTION_KEY", "NOVALURE_AUTH_RATE_LIMIT_SECRET"];
   const originalEnv = Object.fromEntries(envNames.map(name => [name, process.env[name]]));
   const originalFetch = globalThis.fetch; let server: Server | undefined, origin = "";
@@ -38,6 +40,7 @@ test("service identities: real cookie/MFA/CSRF provisioner, restricted owners, a
     Object.assign(process.env, { DATABASE_URL: `postgresql://${f.db.role}@127.0.0.1:${f.db.port}/neondb`, NODE_ENV: "test", CRM_LOCAL_TEST_DATABASE: "1", NOVALURE_AUTH_STRICT: "1",
       NOVALURE_SESSION_SECRET: randomBytes(48).toString("base64url"), NOVALURE_AUTH_ENCRYPTION_KEY: randomBytes(48).toString("hex"), NOVALURE_AUTH_RATE_LIMIT_SECRET: randomBytes(48).toString("hex") });
     const loginRoute = await import("../src/app/api/auth/login/route"), csrfRoute = await import("../src/app/api/auth/csrf/route"), provisionRoute = await import("../src/app/api/settings/access/service-actors/route");
+    const projectPermissionRoute = await import("../src/app/api/settings/access/service-actors/project-permission/route");
     server = createServer(async (incoming, outgoing) => {
       try {
         const url = new URL(incoming.url ?? "/", origin), headers = new Headers();
@@ -47,7 +50,9 @@ test("service identities: real cookie/MFA/CSRF provisioner, restricted owners, a
         const request = new Request(url, { method: incoming.method, headers, ...(incoming.method === "GET" ? {} : { body: Buffer.concat(chunks).toString("utf8") }) });
         const response = url.pathname === "/api/auth/login" ? await loginRoute.POST(request)
           : url.pathname === "/api/auth/csrf" ? await csrfRoute.GET(request)
-            : url.pathname === "/api/settings/access/service-actors" ? await provisionRoute.POST(request) : new Response("Not found", { status: 404 });
+            : url.pathname === "/api/settings/access/service-actors" ? await provisionRoute.POST(request)
+              : url.pathname === "/api/settings/access/service-actors/project-permission" ? await (incoming.method === "GET" ? projectPermissionRoute.GET(request) : projectPermissionRoute.POST(request))
+                : new Response("Not found", { status: 404 });
         for (const [name, value] of response.headers) if (name !== "set-cookie") outgoing.setHeader(name, value);
         const setCookies = response.headers.getSetCookie(); if (setCookies.length) outgoing.setHeader("set-cookie", setCookies);
         outgoing.writeHead(response.status); outgoing.end(await response.text());
@@ -69,7 +74,7 @@ test("service identities: real cookie/MFA/CSRF provisioner, restricted owners, a
       return response;
     };
     const form = (body: Record<string, string>, useCookie = true) => request("/api/auth/login", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(body) }, useCookie);
-    const csrf = async () => { const response = await request("/api/auth/csrf?method=POST&path=%2Fapi%2Fsettings%2Faccess%2Fservice-actors"); assert.equal(response.status, 200);
+    const csrf = async (path = "/api/settings/access/service-actors") => { const response = await request("/api/auth/csrf?" + new URLSearchParams({ method: "POST", path })); assert.equal(response.status, 200);
       const value = await response.json() as { csrfToken: string }; assert.ok(value.csrfToken); return value.csrfToken; };
     const input = (extra: Partial<ServiceActorProvisionInput> = {}): ServiceActorProvisionInput => ({ operation: "provision", projectId: f.projectId,
       email: `synthetic-service-${randomUUID()}@example.invalid`, name: "SYNTHETIC noninteractive Sales actor", authorityReference: "SYNTHETIC source-only service-actor acceptance",
@@ -116,6 +121,57 @@ test("service identities: real cookie/MFA/CSRF provisioner, restricted owners, a
       assert.deepEqual(saved, { identity_purpose: "website_sales_service", credential_state: "disabled", disabled: true, no_credentials: true, bound: true, service_authority_reference: original.authorityReference,
         role: "agent", product_role: "novalure_operator", status: "active", can_read: true, can_edit_deals: false, can_move_deals: false, can_close_deals: false, can_reopen_deals: false });
       assert.deepEqual(await effects(), { identities: 1, members: 1, permissions: 1, receipts: 1, events: 1 });
+    });
+    await t.test("explicit service-project permission CAS, replay, revocation and retired-grant admission use the same real Owner route", async () => {
+      const path = "/api/settings/access/service-actors/project-permission";
+      type Reply = { data?: ServiceProjectPermission; persisted?: boolean; replayed?: boolean; commandId?: string; auditReference?: string; status?: string };
+      const readPermission = async (actor = receipt.data.id, project = f.projectId) => request(path + "?" + new URLSearchParams({ workspaceId: f.workspaceId, projectId: project, serviceActorId: actor }),
+        { headers: { "x-novalure-expected-actor": personal.userId } });
+      const read = async (actor = receipt.data.id) => { const response = await readPermission(actor); assert.equal(response.status, 200); return (await response.json() as { data: ServiceProjectPermission }).data; };
+      const command = (state: ServiceProjectPermission, canEditDeals: boolean): ServiceProjectWriteInput => ({ operation: "set", projectId: state.projectId,
+        serviceActorId: state.serviceActorId, permissionId: state.permissionId, serviceAuthorityReference: state.serviceAuthorityReference,
+        expectedPermissionVersion: state.version, canEditDeals, authorityReference: "SYNTHETIC explicit service permission authority",
+        idempotencyKey: randomUUID(), correlationId: randomUUID() });
+      const update = async (body: ServiceProjectWriteInput, secure = true, actor = personal.userId) => {
+        const response = await request(path, { method: "POST", headers: { "content-type": "application/json", "idempotency-key": body.idempotencyKey,
+          "x-correlation-id": body.correlationId, "x-novalure-expected-actor": actor, ...(secure ? { "x-novalure-csrf-token": await csrf(path) } : {}) }, body: JSON.stringify(body) });
+        return { status: response.status, body: await response.json() as Reply };
+      };
+      const flags = (state: ServiceProjectPermission) => ({ read: state.canRead, edit: state.canEditDeals, move: state.canMoveDeals, close: state.canCloseDeals, reopen: state.canReopenDeals });
+      const machineCounts = async () => (await f.db.admin.query("select (select count(*)::int from crm_website_sales_machine_workloads) workloads,(select count(*)::int from crm_website_sales_machine_grants) grants")).rows[0];
+      const initial = await read(), beforeMachine = await machineCounts();
+      assert.equal(initial.version, 0); assert.equal(initial.serviceAuthorityReference, original.authorityReference);
+      assert.deepEqual(flags(initial), { read: true, edit: false, move: false, close: false, reopen: false });
+      assert.equal((await readPermission(f.operator.userId)).status, 403); assert.equal((await readPermission(receipt.data.id, f.foreignProjectId)).status, 403);
+      const grant = command(initial, true);
+      assert.equal((await update(grant, false)).status, 403); assert.equal((await update(grant, true, randomUUID())).status, 403);
+      const committed = await update(grant); assert.equal(committed.status, 200); assert.equal(committed.body.data?.version, 1);
+      assert.deepEqual(flags(committed.body.data!), { read: true, edit: true, move: false, close: false, reopen: false });
+      assert.deepEqual(await machineCounts(), beforeMachine, "permission mutation never registers a workload or grant");
+      const replay = await update(grant); assert.equal(replay.status, 200); assert.equal(replay.body.replayed, true); assert.equal(replay.body.auditReference, committed.body.auditReference);
+      const reconciled = await update({ ...grant, operation: "reconcile" }); assert.equal(reconciled.body.status, "COMMITTED"); assert.deepEqual(reconciled.body.data, committed.body.data);
+      assert.equal((await update({ ...grant, idempotencyKey: randomUUID(), correlationId: randomUUID() })).status, 409);
+      const revoked = await update(command((await read()), false)); assert.equal(revoked.status, 200); assert.equal(revoked.body.data?.version, 2);
+      assert.deepEqual(flags(await read()), { read: true, edit: false, move: false, close: false, reopen: false });
+      await update(grant); assert.equal((await read()).version, 2); assert.equal((await read()).canEditDeals, false, "receipt replay never re-grants a revoked permission");
+      assert.deepEqual(await machineCounts(), beforeMachine);
+
+      assert.equal((await update(command(await read(), true))).status, 200);
+      await f.register(f.registration({ workloadActorId: receipt.data.id, actorId: receipt.data.id,
+        scopes: ["crm.website-sales.read", "crm.website-sales.observe", "crm.website-sales.reconcile"] }));
+      assert.equal((await update(command(await read(), false))).status, 200);
+      const afterRevoke = await read(); assert.equal(afterRevoke.version, 4); assert.equal(afterRevoke.canEditDeals, false);
+      assert.equal((await update(command(afterRevoke, true))).status, 403, "an unretired old write grant prevents implicit reactivation");
+      assert.equal((await read()).version, 4);
+      const contenders = [command(afterRevoke, false), command(afterRevoke, false)];
+      const concurrent = await Promise.all(contenders.map(value => update(value)));
+      assert.deepEqual(concurrent.map(value => value.status).sort(), [200, 409]); assert.equal((await read()).version, 5);
+
+      const extra = await call(input()); assert.equal(extra.status, 200); assert(extra.body.data);
+      await f.db.admin.query("update workspace_users set status='suspended' where id=$1", [extra.body.data.id]);
+      const suspended = await read(extra.body.data.id); assert.equal(suspended.memberStatus, "suspended");
+      assert.equal((await update(command(suspended, false))).status, 200, "revocation does not require reactivating a service member");
+      assert.equal((await update(command(await read(extra.body.data.id), true))).status, 403);
     });
     await t.test("response loss, exact replay and reconciliation retain original IDs/audit; changed bytes conflict", async () => {
       // Consume and discard a real successful HTTP response, then retain the
@@ -375,7 +431,7 @@ test("service identities: real cookie/MFA/CSRF provisioner, restricted owners, a
         not has_column_privilege(oid,'auth_identities','password_hash','UPDATE') no_password_write,
         not has_table_privilege(oid,'auth_identities','SELECT') and not has_table_privilege(oid,'auth_identities','INSERT') and not has_table_privilege(oid,'auth_identities','UPDATE') no_table_wide_auth,
         not exists(select 1 from pg_class where relowner=r.oid) no_relation_owner,
-        (select count(*)=5 and bool_and(proconfig=array['search_path=pg_catalog, public']) and count(*) filter(where prosecdef)=2 from pg_proc where proowner=r.oid) exact_functions
+        (select count(*)=8 and bool_and(proconfig=array['search_path=pg_catalog, public']) and count(*) filter(where prosecdef)=5 from pg_proc where proowner=r.oid) exact_functions
         from pg_roles r where rolname='crm_website_sales_service_identity_owner'`)).rows[0];
       assert.deepEqual(profile, { safe: true, no_create: true, no_runtime_member: true, no_set: true, no_parents: true, no_secret_read: true, no_password_write: true, no_table_wide_auth: true, no_relation_owner: true, exact_functions: true });
       const tables = (await f.db.admin.query("select bool_and(c.relrowsecurity and c.relforcerowsecurity and c.relowner='crm_website_sales_metadata_owner'::regrole) safe from pg_class c where c.oid in('crm_website_sales_machine_workloads'::regclass,'crm_website_sales_machine_grants'::regclass,'crm_website_sales_machine_events'::regclass)")).rows[0]; assert.equal(tables.safe, true);

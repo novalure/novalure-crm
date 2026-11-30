@@ -7,6 +7,7 @@ import { WebsiteSalesServiceActorPanel } from "../src/components/website-sales-s
 import type { Project } from "../src/lib/crm-types";
 import { NOVALURE_GROWTH_WORKSPACE_ID } from "../src/lib/product-model";
 import * as client from "../src/lib/website-sales-service-actor-client";
+import * as projectWrite from "../src/lib/website-sales-service-project-write-client";
 import type { ServiceActorFields, ServiceActorScope } from "../src/lib/website-sales-service-actor-client";
 
 const origin = "https://crm.example.invalid";
@@ -360,9 +361,10 @@ test("the owner form exposes exactly four labelled controls and only same-worksp
   const html = panel(f, f.scope, [ownProject,
     { ...ownProject, id: randomUUID(), workspaceId: randomUUID(), name: "SYNTHETIC foreign project" },
     { ...ownProject, id: randomUUID(), division: "REAL_ESTATE_GROWTH", name: "SYNTHETIC wrong division" }]);
-  const labels = [...html.matchAll(/<label\b[^>]*\bfor="([^"]+)"/gu)];
+  const creationForm = html.match(/<form\b[\s\S]*?<\/form>/u)?.[0]; assert.ok(creationForm);
+  const labels = [...creationForm.matchAll(/<label\b[^>]*\bfor="([^"]+)"/gu)];
   assert.equal(labels.length, 4); assert.equal(new Set(labels.map(match => match[1])).size, 4);
-  assert.equal((html.match(/<(?:input|select)\b/gu) ?? []).length, 4);
+  assert.equal((creationForm.match(/<(?:input|select)\b/gu) ?? []).length, 4);
   for (const label of labels) assert.ok(html.includes('id="' + label[1] + '"'));
   for (const text of ["Projekt", "Neue Dienstadresse", "Anzeigename", "Autoritätsreferenz", ownProject.name]) assert.ok(html.includes(text));
   assert.equal(html.includes("SYNTHETIC foreign project"), false); assert.equal(html.includes("SYNTHETIC wrong division"), false);
@@ -393,4 +395,75 @@ test("an uncertain form disables provisioning and a changed project context disa
   assert.match(changed, /role="alert"/u);
   assert.match(changed, /<button\b[^>]*\sdisabled(?:=""|\s|>)[^>]*>Ursprünglichen Vorgang abgleichen/u);
   assert.equal(changed.includes("Dienstkonto anlegen"), false);
+});
+
+function permissionFixture() {
+  const f = fixture();
+  const snapshot = { permissionId: randomUUID(), workspaceId: f.scope.workspaceId, projectId: f.fields.projectId, serviceActorId: f.serviceId,
+    identityPurpose: "website_sales_service", credentialState: "disabled", memberStatus: "active", serviceAuthorityReference: "SYNTHETIC original service authority",
+    version: 0, authorityReference: null as string | null, canRead: true, canEditDeals: false, canMoveDeals: false, canCloseDeals: false, canReopenDeals: false };
+  const fields: projectWrite.ServiceProjectWriteFields = { projectId: snapshot.projectId, serviceActorId: snapshot.serviceActorId,
+    permissionId: snapshot.permissionId, serviceAuthorityReference: snapshot.serviceAuthorityReference, expectedPermissionVersion: 0,
+    canEditDeals: true, authorityReference: "SYNTHETIC explicit project write authority" };
+  return { ...f, snapshot, writeFields: fields };
+}
+function permissionTransport(f: ReturnType<typeof permissionFixture>, action: (body: Body) => Response | Promise<Response>) {
+  const posts: Body[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(input instanceof Request ? input.url : String(input), origin);
+    const request = input instanceof Request ? new Request(input, init) : new Request(url, init);
+    assert.equal(url.origin, origin); assert.equal(request.credentials, "same-origin");
+    if (url.pathname === "/api/auth/session") return Response.json(currentSession(f));
+    if (url.pathname === "/api/auth/csrf") {
+      assert.equal(url.searchParams.get("path"), endpoint + "/project-permission"); assert.equal(url.searchParams.get("method"), "POST");
+      return Response.json({ csrfToken: "synthetic-service-project-csrf" });
+    }
+    assert.equal(url.pathname, endpoint + "/project-permission"); assert.equal(url.searchParams.get("workspaceId"), f.scope.workspaceId);
+    assert.equal(request.headers.get("x-novalure-expected-actor"), f.scope.actorId); assert.equal(request.redirect, "error");
+    if (request.method === "GET") return Response.json({ contractVersion: "website-sales-service-project-write-v1", readOnly: true, data: f.snapshot });
+    assert.equal(request.method, "POST"); assert.equal(request.headers.get("x-novalure-csrf-token"), "synthetic-service-project-csrf");
+    const body = await request.clone().json() as Body; posts.push(body);
+    assert.equal(request.headers.get("idempotency-key"), body.idempotencyKey); assert.equal(request.headers.get("x-correlation-id"), body.correlationId);
+    return action(body);
+  }) as typeof fetch;
+  return posts;
+}
+function permissionReceipt(f: ReturnType<typeof permissionFixture>, body: Body, recovered = false) {
+  return { contractVersion: "website-sales-service-project-write-v1", persisted: true, replayed: recovered,
+    ...(recovered ? { status: "COMMITTED" } : {}), commandId: f.commandId, auditReference: f.auditReference,
+    data: { ...f.snapshot, version: Number(body.expectedPermissionVersion) + 1, canEditDeals: body.canEditDeals, authorityReference: body.authorityReference } };
+}
+test("project-write permission reads and exact versioned changes keep all other flags closed", async () => {
+  const f = permissionFixture();
+  const posts = permissionTransport(f, body => { assert.deepEqual({ ...body, idempotencyKey: "omitted", correlationId: "omitted" },
+    { operation: "set", ...f.writeFields, idempotencyKey: "omitted", correlationId: "omitted" }); return Response.json(permissionReceipt(f, body)); });
+  const read = await projectWrite.readServiceProjectPermission(f.scope, f.writeFields, new AbortController().signal);
+  assert.equal(read.version, 0); assert.equal(read.canEditDeals, false); assert.equal(posts.length, 0);
+  const saved = await projectWrite.setServiceProjectWrite(f.scope, f.writeFields, new AbortController().signal);
+  assert.equal(saved.version, 1); assert.equal(saved.canEditDeals, true); assert.equal(saved.canMoveDeals, false);
+  assert.equal(saved.canCloseDeals, false); assert.equal(saved.canReopenDeals, false); assert.equal(storage.size, 0);
+});
+test("unknown project-write changes block new provisioning, retain exact bytes and reconcile without retry", async () => {
+  const f = permissionFixture(), sent = permissionTransport(f, () => { throw Error("SYNTHETIC lost response"); });
+  await assert.rejects(projectWrite.setServiceProjectWrite(f.scope, f.writeFields, new AbortController().signal));
+  const original = sent[0]!, serialized = storedOriginal()[1];
+  assert.equal(projectWrite.getServiceProjectWritePending(f.scope)?.state, "UNKNOWN");
+  await assert.rejects(provision(f)); await assert.rejects(projectWrite.setServiceProjectWrite(f.scope, f.writeFields, new AbortController().signal));
+  permissionTransport(f, body => { assert.deepEqual({ ...body, operation: "set" }, original);
+    return Response.json({ contractVersion: "website-sales-service-project-write-v1", status: "NOT_FOUND", persisted: false }); });
+  assert.equal(await projectWrite.reconcileServiceProjectWrite(f.scope, new AbortController().signal), null);
+  assert.equal(storedOriginal()[1], serialized);
+  permissionTransport(f, () => new Response(null, { status: 403 }));
+  await assert.rejects(projectWrite.reconcileServiceProjectWrite(f.scope, new AbortController().signal)); assert.equal(storedOriginal()[1], serialized);
+  permissionTransport(f, body => { assert.deepEqual({ ...body, operation: "set" }, original); return Response.json(permissionReceipt(f, body, true)); });
+  assert.equal((await projectWrite.reconcileServiceProjectWrite(f.scope, new AbortController().signal))?.version, 1); assert.equal(storage.size, 0);
+});
+test("foreign permission receipts and context changes cannot confirm or continue a project-write command", async () => {
+  const f = permissionFixture(); permissionTransport(f, body => { const response = permissionReceipt(f, body); response.data.canMoveDeals = true; return Response.json(response); });
+  await assert.rejects(projectWrite.setServiceProjectWrite(f.scope, f.writeFields, new AbortController().signal));
+  assert.equal(projectWrite.getServiceProjectWritePending(f.scope)?.state, "UNKNOWN");
+  const changed = { ...f.scope, contextProjectId: randomUUID() };
+  assert.equal(projectWrite.getServiceProjectWritePending(changed)?.state, "SCOPE_CHANGED");
+  const posts = permissionTransport(f, () => { throw Error("no foreign-context POST"); });
+  await assert.rejects(projectWrite.reconcileServiceProjectWrite(changed, new AbortController().signal)); assert.equal(posts.length, 0);
 });
