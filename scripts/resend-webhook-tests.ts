@@ -18,6 +18,16 @@ test('the published Svix vector verifies; changed bytes, stale/future attempts a
  for(const timestamp of [String(Math.floor(now/1000)-301),String(Math.floor(now/1000)+301)])assert.throws(()=>verifyResendSignature(raw,signed(raw,undefined,timestamp),secret,now));
  const multiple=new Headers(headers);multiple.set('svix-signature','v1,'+Buffer.alloc(32).toString('base64')+' '+headers.get('svix-signature'));assert.ok(verifyResendSignature(raw,multiple,secret,now));multiple.set('svix-signature','v2,'+headers.get('svix-signature')!.slice(3));assert.throws(()=>verifyResendSignature(raw,multiple,secret,now));assert.throws(()=>verifyResendSignature(raw,headers,'api-key-is-not-a-signing-secret',now));
 });
+test('signed array tags retain exact legacy and commerce delivery attribution without granting unsigned metadata',()=>{
+ for(const kind of ['newsletter','newsletter_test','automation','sales_commerce'] as const){
+  const id=randomUUID(),event={type:'email.delivered',created_at:new Date(now).toISOString(),data:{email_id:randomUUID(),from:'notify@example.invalid',to:['a@example.invalid'],tags:{novalure_kind:kind,novalure_delivery:id}}};
+  const objectRaw=JSON.stringify(event),arrayRaw=JSON.stringify({...event,data:{...event.data,tags:[{name:'novalure_kind',value:kind},{name:'novalure_delivery',value:id}]}});
+  assert.deepEqual(verifyResendWebhook(objectRaw,signed(objectRaw),{secret,nowMs:now})?.reference,{kind,id});
+  assert.deepEqual(verifyResendWebhook(arrayRaw,signed(arrayRaw),{secret,nowMs:now})?.reference,{kind,id});
+  assert.throws(()=>verifyResendWebhook(arrayRaw,signed(objectRaw),{secret,nowMs:now}));
+ }
+});
+
 test('body reads are byte bounded and malformed JSON or multi-recipient delivery proofs are rejected',async()=>{
  await assert.rejects(readResendWebhookBody(new Request('https://example.invalid',{method:'POST',body:'x'.repeat(128001)})),/payload_too_large/);
  const raw='not JSON';assert.throws(()=>verifyResendWebhook(raw,signed(raw),{secret,nowMs:now}),/invalid_payload/);

@@ -149,6 +149,27 @@ test('commerce canonical offer, native owner approval, outbox and verified finan
    const queued=await run('queue_offer_delivery',{offerRef,approvalReference});offerJobId=queued.data.outboxId!;
    const claimed=await claimWebsiteSalesCommerceJob(executor,offerJobId);assert(claimed?.leaseToken);assert.deepEqual((await db.admin.query('select execution_authority from crm_website_sales_commerce_jobs where id=$1',[offerJobId])).rows[0].execution_authority,{actorId:agent,workloadId:workload,grantId:effectGrant,authorityReference:binding.authorityReference});assert.equal(claimed.payload.documentRef&&commerceDigest(claimed.payload.documentRef),commerceDigest(offerRef));
    const otherExecutor=createWebsiteSalesCommerceExecutor({pool:executorPool as unknown as TenantPool,assertCurrent:async()=>({...binding,grantId:otherEffectGrant})});let unauthorizedDispatches=0;await assert.rejects(dispatchWebsiteSalesCommerceJob(otherExecutor,{jobId:offerJobId,leaseToken:claimed.leaseToken,payloadDigest:claimed.payloadDigest},async()=>{unauthorizedDispatches++;return{outcome:'UNKNOWN',errorCode:'SHOULD_NOT_DISPATCH'};}),{code:'COMMERCE_EXECUTION_AUTHORITY_CHANGED'});assert.equal(unauthorizedDispatches,0);
+   for(const mode of ['expiry','revoked','changed'] as const){
+    const untouched=(await db.admin.query('select to_jsonb(j) as state from crm_website_sales_commerce_jobs j where id=$1',[offerJobId])).rows[0].state;
+    const blocker=await db.admin.connect();let sends=0,revoked=false,changed=false,checks=0,admit!:()=>void;
+    const attempted=new Promise<void>(resolve=>admit=resolve),expiresAt=mode==='expiry'?Date.now()+1000:binding.expiresAt;
+    const host=createWebsiteSalesCommerceExecutor({pool:executorPool as unknown as TenantPool,assertCurrent:async()=>{
+     checks++;admit();if(revoked)throw Object.assign(new Error('Synthetic retired host'),{code:'COMMERCE_EXECUTOR_AUTHORITY_REQUIRED'});
+     return{...binding,expiresAt,authorityReference:changed?'SYNTHETIC changed host':binding.authorityReference};
+    }});
+    try{
+     await blocker.query('begin');await blocker.query('select pg_advisory_xact_lock(hashtextextended($1,0))',[`website-sales-operations:${ws}:${project}`]);
+     const denied=dispatchWebsiteSalesCommerceJob(host,{jobId:offerJobId,leaseToken:claimed.leaseToken,payloadDigest:claimed.payloadDigest},async()=>{sends++;return{outcome:'ACCEPTED',providerReference:'SHOULD-NOT-SEND',receiptDigest:'a'.repeat(64)};}).then(()=>null,error=>error as {code?:string});
+     await attempted;let waiting=false;
+     for(let i=0;i<100&&!waiting;i++){waiting=(await db.admin.query("select exists(select 1 from pg_locks l join pg_stat_activity a on a.pid=l.pid where not l.granted and l.locktype='advisory' and a.usename='commerce_private_executor') as waiting")).rows[0].waiting;if(!waiting)await new Promise(resolve=>setTimeout(resolve,10));}
+     assert.equal(waiting,true,'The real dispatcher must be waiting behind the held project lock');assert.equal(checks,1);
+     if(mode==='expiry')await new Promise(resolve=>setTimeout(resolve,Math.max(0,expiresAt-Date.now()+25)));
+     else if(mode==='revoked')revoked=true;else changed=true;
+     await blocker.query('commit');const rejected=await denied;
+     assert.equal(rejected?.code,mode==='changed'?'COMMERCE_EXECUTOR_AUTHORITY_CHANGED':'COMMERCE_EXECUTOR_AUTHORITY_REQUIRED');assert.equal(sends,0);
+     assert.deepEqual((await db.admin.query('select to_jsonb(j) as state from crm_website_sales_commerce_jobs j where id=$1',[offerJobId])).rows[0].state,untouched);
+    }finally{try{await blocker.query('rollback');}finally{blocker.release();}}
+   }
    const native=(await db.admin.query('select version from crm_offers where id=$1',[offerRef.id])).rows[0];
    await assert.rejects(executeOfferCommand(owner,{operation:'record_sent',offerId:offerRef.id,projectId:project,expectedVersion:Number(native.version),idempotencyKey:randomUUID(),correlationId:randomUUID(),payload:{reference:'Attempted manual overwrite',recipientEmail:'commerce-buyer@example.invalid',contentDigest:offerRef.digest,revision:offerRef.version,sentAt:new Date().toISOString()}},options),{code:'COMMERCE_DELIVERY_OUTCOME_UNKNOWN'});
    let signal!:()=>void,release!:()=>void;const admitted=new Promise<void>(resolve=>signal=resolve),gate=new Promise<void>(resolve=>release=resolve);let calls=0;const pending=dispatchWebsiteSalesCommerceJob(executor,{jobId:offerJobId,leaseToken:claimed.leaseToken,payloadDigest:claimed.payloadDigest},async frozen=>{calls++;signal();await gate;assert(Object.isFrozen(frozen.payload));assert(String(frozen.payload.text).includes('6000.00 EUR net'));return{outcome:'ACCEPTED',providerReference:'SYNTHETIC-message-1',receiptDigest:'c'.repeat(64)};});await admitted;let suppressionCommitted=false;const suppression=db.admin.query("update contacts set consent_label='Abgemeldet',version=version+1 where id=$1",[contact]).then(()=>suppressionCommitted=true);await new Promise(resolve=>setTimeout(resolve,50));assert.equal(suppressionCommitted,false);release();const delivered=await pending;await suppression;assert.equal(calls,1);assert.equal(delivered.status,'ACCEPTED');await db.admin.query("update contacts set consent_label='Opt-in',version=version+1 where id=$1",[contact]); // Explicit isolated fixture reset after proving ordered opt-out commit.

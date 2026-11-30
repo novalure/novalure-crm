@@ -16,7 +16,7 @@ const executors=new WeakMap<object,Installed>(),proofs=new WeakMap<object,{event
 const scopeCap:Record<CommerceJobKind,string>={OFFER_SEND:'queue-offer-delivery',CONTRACT_SEND:'queue-contract-delivery',SIGNATURE_REQUEST:'request-signature',ACCOUNTING_INVOICE_REQUEST:'prepare-invoice-request',REFUND_REQUEST:'request-refund',SUBSCRIPTION_CHANGE:'propose-renewal'};
 export function createWebsiteSalesCommerceExecutor(options:Installed):WebsiteSalesCommerceExecutor{if(!options.pool||typeof options.assertCurrent!=='function')commerceFail('COMMERCE_EXECUTOR_CONFIGURATION_REQUIRED',503);const cap=Object.freeze({kind:'SCOPED_COMMERCE_EXECUTOR' as const});executors.set(cap,options);return cap;}
 function binding(raw:CommerceExecutionBinding){if(!raw||![raw.workspaceId,raw.actorId,raw.workloadId,raw.grantId,raw.projectId,raw.companyId,raw.locationId,raw.workflowId].every(id=>/^[a-f0-9-]{36}$/i.test(id))||!Number.isSafeInteger(raw.expiresAt)||raw.expiresAt<=Date.now()||!raw.authorityReference||!Array.isArray(raw.allowedKinds)||raw.allowedKinds.some((k:CommerceJobKind)=>!scopeCap[k]))commerceFail('COMMERCE_EXECUTOR_AUTHORITY_REQUIRED',403);return Object.freeze({...raw,allowedKinds:Object.freeze([...raw.allowedKinds])});}
-async function transact<T>(cap:WebsiteSalesCommerceExecutor,run:(tx:TenantTransaction,bound:CommerceExecutionBinding)=>Promise<T>,mode:'effect'|'read'|'source'='effect'){const installed=executors.get(cap);if(!installed)commerceFail('COMMERCE_EXECUTOR_AUTHORITY_REQUIRED',403);const before=binding(await installed.assertCurrent()),client=await installed.pool.connect();try{
+async function transact<T>(cap:WebsiteSalesCommerceExecutor,run:(tx:TenantTransaction,bound:CommerceExecutionBinding,assertCurrent:()=>Promise<void>)=>Promise<T>,mode:'effect'|'read'|'source'='effect'){const installed=executors.get(cap);if(!installed)commerceFail('COMMERCE_EXECUTOR_AUTHORITY_REQUIRED',403);const before=binding(await installed.assertCurrent()),client=await installed.pool.connect();try{
  await client.query('begin');await client.query('set local statement_timeout=15000');await client.query('set local idle_in_transaction_session_timeout=25000');await client.query('set local lock_timeout=5000');
  const role=await client.query<{ok:boolean}>("select not r.rolsuper and not r.rolbypassrls and not r.rolcreatedb and not r.rolcreaterole and not r.rolreplication and pg_has_role(r.oid,'novalure_website_sales_commerce_executor','USAGE') and not pg_has_role(r.oid,'novalure_tenant_app','USAGE') as ok from pg_roles r where r.rolname=current_user");if(!role.rows[0]?.ok)commerceFail('COMMERCE_EXECUTOR_DATABASE_ROLE_REQUIRED',403);
  await client.query("select set_config('app.tenant_id',$1,true),set_config('app.actor_id',$2,true)",[before.workspaceId,before.actorId]);
@@ -25,7 +25,10 @@ async function transact<T>(cap:WebsiteSalesCommerceExecutor,run:(tx:TenantTransa
  const current=await tx.queryOne<{actor_user_id:string;workspace_id:string;project_id:string;company_id:string;location_id:string;scopes:string[]}>('select * from crm_lock_website_sales_machine_grant($1,$2)',[before.workloadId,before.grantId]);
  if(!current||current.actor_user_id!==before.actorId||current.workspace_id!==before.workspaceId||current.project_id!==before.projectId||current.company_id!==before.companyId||current.location_id!==before.locationId)commerceFail('COMMERCE_EXECUTOR_GRANT_REVOKED',403);
  if(!current.scopes.includes('crm.website-sales.commerce.read'))commerceFail('COMMERCE_READ_SCOPE_REQUIRED',403);if(mode==='source'&&!current.scopes.includes('crm.website-sales.commerce.ingest-source'))commerceFail('COMMERCE_INGEST_SOURCE_SCOPE_REQUIRED',403);const bound={...before,allowedKinds:mode!=='effect'?[...before.allowedKinds]:before.allowedKinds.filter((k:CommerceJobKind)=>current.scopes.includes('crm.website-sales.commerce.'+scopeCap[k]))};
- const value=await run(tx,bound);if(!await tx.queryOne('select id from crm_lock_website_sales_machine_grant($1,$2)',[before.workloadId,before.grantId]))commerceFail('COMMERCE_EXECUTOR_GRANT_REVOKED',403);const after=binding(await installed.assertCurrent());if(commerceDigest(before)!==commerceDigest(after))commerceFail('COMMERCE_EXECUTOR_AUTHORITY_CHANGED',403);await client.query('commit');return value;
+ // The check closes over the private installed host and its original binding;
+ // neither a caller-supplied flag nor the filtered business scope can replace it.
+ const assertCurrent=async()=>{if(!await tx.queryOne('select id from crm_lock_website_sales_machine_grant($1,$2)',[before.workloadId,before.grantId]))commerceFail('COMMERCE_EXECUTOR_GRANT_REVOKED',403);const after=binding(await installed.assertCurrent());if(commerceDigest(before)!==commerceDigest(after))commerceFail('COMMERCE_EXECUTOR_AUTHORITY_CHANGED',403);};
+ const value=await run(tx,bound,assertCurrent);await assertCurrent();await client.query('commit');return value;
  }catch(error){try{await client.query('rollback');}catch{}throw error;}finally{client.release();}}
 const columns=`id,workspace_id as "workspaceId",project_id as "projectId",company_id as "companyId",location_id as "locationId",workflow_id as "workflowId",kind,version,entity_id as "entityId",entity_version as "entityVersion",offer_id as "offerId",offer_revision as "offerRevision",payload,payload_digest as "payloadDigest",idempotency_key as "idempotencyKey",status,lease_token as "leaseToken",lease_expires_at as "leaseExpiresAt",first_attempt_at as "firstAttemptAt",provider_reference as "providerReference",created_at as "createdAt",updated_at as "updatedAt"`;
 type Job=Omit<FrozenCommerceJob,'identity'>&{workspaceId:string;projectId:string;companyId:string;locationId:string};
@@ -50,12 +53,16 @@ export type CommerceDispatchResult = {outcome:'ACCEPTED';providerReference:strin
 /** The callback is a server-composed fixed-host adapter, never a field from an HTTP body.
  * The earlier durable claim survives a rollback, so an uncertain external effect is never retried. */
 export async function dispatchWebsiteSalesCommerceJob(cap:WebsiteSalesCommerceExecutor,input:{jobId:string;leaseToken:string;payloadDigest:string},send:(job:Readonly<FrozenCommerceJob>)=>Promise<CommerceDispatchResult>){
- return transact(cap,async(tx,b)=>{
+ return transact(cap,async(tx,b,assertCurrent)=>{
   const j=await job(tx,b,input.jobId);
   if(j.status!=='CLAIMED'||j.leaseToken!==input.leaseToken||j.payloadDigest!==input.payloadDigest||Date.parse(j.leaseExpiresAt!)<=Date.now())commerceFail('COMMERCE_LEASE_CONFLICT');
   await assertExecutionAuthority(tx,b,j.id);await assertCurrentWebsiteSalesCommerceJob(tx,b,j);
   const freeze=(value:unknown):void=>{if(value&&typeof value==='object'){Object.values(value).forEach(freeze);Object.freeze(value);}};
   const frozen=structuredClone(j);freeze(frozen);let timer:ReturnType<typeof setTimeout>|undefined,result:CommerceDispatchResult;
+  // Lock/approval waits must finish before the final private host and lease check.
+  await assertCurrent();
+  if(b.expiresAt<=Date.now())commerceFail('COMMERCE_EXECUTOR_AUTHORITY_REQUIRED',403);
+  if(!Number.isFinite(Date.parse(j.leaseExpiresAt!))||Date.parse(j.leaseExpiresAt!)<=Date.now())commerceFail('COMMERCE_LEASE_CONFLICT');
   try{result=await Promise.race([send(frozen),new Promise<CommerceDispatchResult>(resolve=>{timer=setTimeout(()=>resolve({outcome:'UNKNOWN',errorCode:'COMMERCE_PROVIDER_DEADLINE'}),18000);})]);}
   catch{result={outcome:'UNKNOWN',errorCode:'COMMERCE_PROVIDER_OUTCOME_UNKNOWN'};}finally{clearTimeout(timer);}
   if(!result||!['ACCEPTED','UNKNOWN','REJECTED'].includes(result.outcome))result={outcome:'UNKNOWN',errorCode:'COMMERCE_PROVIDER_RESULT_INVALID'};
