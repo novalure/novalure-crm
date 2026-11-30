@@ -218,9 +218,21 @@ jobs:
         if: steps.scope.outputs.profile != 'LOW'
         run: npm run test:website-sales-ingestion
 
-      - name: Website Sales source, authority and internal draft boundaries
+      - name: Website Sales workflow, Studio, discovery and lifecycle boundaries
         if: steps.scope.outputs.profile != 'LOW'
-        run: npm run test:website-sales-core
+        run: npm run test:website-sales-complete
+
+      - name: Guarded Sales contracts, delivery and actual-source projections
+        if: steps.scope.outputs.profile != 'LOW'
+        run: npm run test:website-sales-commerce
+
+      - name: Sales advisory identity, private jobs, credit ledger and recovery
+        if: steps.scope.outputs.profile != 'LOW'
+        run: npm run test:website-sales-advisory
+
+      - name: Canonical demo video, captions and media duration
+        if: steps.scope.outputs.profile != 'LOW'
+        run: npm run test:website-sales-advisory-video
 
       - name: Confirmed Studio enquiry and private attachment handoff
         if: steps.scope.outputs.profile != 'LOW'
@@ -258,6 +270,12 @@ jobs:
         if: steps.scope.outputs.profile != 'LOW'
         run: npm run build
 
+      - name: Optimized Website Sales workbench and BuyerRoom isolation
+        if: steps.scope.outputs.profile != 'LOW'
+        # Reuse this checkout's production build; synthetic loopback PostgreSQL only.
+        # These existing cases cover the mounted UI, project roles and revoked buyer access.
+        run: npm run qa:website-sales:ui
+
       - name: Integrated Design C and Knowledge customer acceptance on isolated PostgreSQL
         if: steps.scope.outputs.profile != 'LOW'
         run: npm run qa:package4:e2e
@@ -279,6 +297,8 @@ jobs:
             .npm-cache/qa/design-c-integration/result.json
             .npm-cache/qa/knowledge-browser-result.json
             .npm-cache/qa/package4-integration/result.json
+            .npm-cache/qa/website-sales-workbench/result.json
+            .npm-cache/qa/website-sales-advisory/result.json
           if-no-files-found: warn
 
       - name: Reject whitespace errors

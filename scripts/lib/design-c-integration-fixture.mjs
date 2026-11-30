@@ -23,7 +23,24 @@ export async function startDesignCIntegrationDatabase({
   accountLanguagePreference = false,
   bookingSetup = false,
   currentBrowser = false,
+  currentApplicationSchema = false,
+  websiteSalesBrowser = false,
 } = {}) {
+  if (currentApplicationSchema) throw new Error("Current full application schema is not bound in this selected-originals fixture; no inherited124 migration manifest is accepted");
+  if (websiteSalesBrowser && (!currentBrowser || !bookingSetup || !accountLanguagePreference)) {
+    throw new Error("Website Sales browser fixture requires the selected navigation, booking and language predecessors");
+  }
+  const salesExtension = websiteSalesBrowser
+    ? JSON.parse(await readFile("config/crm-candidate-fresh-website-sales-extension.json", "utf8"))
+    : null;
+  const salesFiles = ["202_website_sales_ireland.sql", "203_website_sales_machine.sql", "204_website_sales_studio.sql", "205_website_sales_lifecycle.sql", "206_website_sales_operations.sql", "207_website_sales_conversations.sql", "208_website_sales_enablement.sql", "209_website_sales_commerce.sql", "210_website_sales_advisory.sql"];
+  const salesTransactionEnvelopes = ["206_website_sales_operations.sql", "208_website_sales_enablement.sql", "209_website_sales_commerce.sql", "210_website_sales_advisory.sql"];
+  if (salesExtension) {
+    assert.equal(salesExtension.format, "crm-candidate-source-extension-v1");
+    assert.equal(salesExtension.id, "WEBSITE_SALES_ADVISORY_210");
+    assert.deepEqual(salesExtension.forward.map(entry => entry.path), salesFiles.map(file => `migrations/${file}`));
+    assert(salesExtension.forward.every(entry => entry.manual === true && /^[a-f0-9]{64}$/.test(entry.sha256)));
+  }
   const cluster = await startLocalSalesDb();
   let owner, bootstrap, runtime;
   try {
@@ -92,6 +109,9 @@ export async function startDesignCIntegrationDatabase({
         "163_web_expose_resources.sql",
         "165_automation_mail.sql",
         "168_crm_integrations.sql",
+        // Lifecycle 205 reads only explicitly shared personal-mail evidence;
+        // its original FK/function prerequisite is required even with no mail.
+        ...(websiteSalesBrowser ? ["170_crm_personal_mailbox.sql"] : []),
         "175_web_expose_templates.sql",
         "176_newsletter_schedules.sql",
         "184_web_expose_brand_layout.sql",
@@ -99,6 +119,7 @@ export async function startDesignCIntegrationDatabase({
       // Current booking navigation also runs the shared private unit loader.
       ...(bookingSetup ? ["186_property_unit_details.sql"] : []),
       ...(currentBrowser ? ["188_crm_ai_assistant.sql"] : []),
+      ...(websiteSalesBrowser ? salesFiles : []),
     ]) {
       if (bookingSetup && filename === "108_universal_booking.sql") {
         const { reviewedNumber108Coexistence } = await import("../db-migrate.mjs");
@@ -111,10 +132,23 @@ export async function startDesignCIntegrationDatabase({
         assert.equal(reviewedNumber108Coexistence({ ledgerRows, migrations }), true, "Browser fixture requires the unchanged canonical 108 pair and ledger");
       }
       const sql = await readFile(path.resolve("migrations", filename), "utf8");
+      const checksum = createHash("sha256").update(sql.replace(/\r\n/g, "\n")).digest("hex");
+      if (salesFiles.includes(filename)) {
+        assert.equal(checksum, salesExtension.forward.find(entry => entry.path === `migrations/${filename}`)?.sha256,
+          `Website Sales browser requires the exact reviewed ${filename}`);
+      }
+      let statements = sql;
+      if (websiteSalesBrowser && salesTransactionEnvelopes.includes(filename)) {
+        // Preserve the pinned original body, but let this existing per-file
+        // transaction own the exact outer envelope and its ledger insertion.
+        assert(/^--[^\r\n]*\r?\nbegin;\r?\n/.test(sql), `Expected original opening envelope: ${filename}`);
+        assert(/\r?\ncommit;\s*$/.test(sql), `Expected original closing envelope: ${filename}`);
+        statements = sql.replace(/^(--[^\r\n]*\r?\n)begin;\r?\n/, "$1").replace(/\r?\ncommit;\s*$/, "\n");
+      }
       const client = await owner.connect();
       try {
         await client.query("begin");
-        await client.query(sql);
+        await client.query(statements);
         await client.query(
           "insert into novalure_schema_migrations(version,name,checksum) values($1,$2,$3)",
           [
@@ -122,9 +156,7 @@ export async function startDesignCIntegrationDatabase({
             // The opt-in current-schema fixture follows the official runner's
             // descriptive basename, including both immutable 108 identities.
             bookingSetup ? filename.slice(4, -4) : filename,
-            createHash("sha256")
-              .update(sql.replace(/\r\n/g, "\n"))
-              .digest("hex"),
+            checksum,
           ],
         );
         await client.query("commit");
@@ -159,6 +191,9 @@ export async function startDesignCIntegrationDatabase({
           bookingSetup,
           manual062Excluded: true,
           preview097Through099Excluded: true,
+          websiteSalesBrowser,
+          fullApplicationSchema: false,
+          outerTransactionEnvelopesRemoved: websiteSalesBrowser ? salesTransactionEnvelopes : [],
           applied,
           runtime: identity.rows[0],
         },
@@ -172,7 +207,16 @@ export async function startDesignCIntegrationDatabase({
       admin: bootstrap,
       pool: runtime,
       database: "neondb",
-      fixtureMode: "design-c-actual-predecessors",
+      fixtureMode: websiteSalesBrowser ? "design-c-selected-originals-sales" : "design-c-actual-predecessors",
+      ...(websiteSalesBrowser ? { salesBrowserSchema: {
+        format: "selected-originals-website-sales-v1",
+        fullApplicationSchema: false,
+        standaloneWorkspaceSetup: false,
+        autonomousRuntime: false,
+        predecessors: ["030_novalure_growth_workspace.sql", "056_auth_identity_sessions_mfa.sql", "091_production_runtime_forced_rls_cutover.sql", "110_account_ui_language_preference.sql", "170_crm_personal_mailbox.sql"],
+        outerTransactionEnvelopesRemoved: salesTransactionEnvelopes,
+        forward: salesExtension.forward,
+      } } : {}),
       stop() {
         if (stopping) return stopping;
         stopping = (async () => {

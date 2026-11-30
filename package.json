@@ -75,6 +75,7 @@
     "qa:sales:server": "node scripts/qa-sales-browser-server.mjs",
     "qa:sales:browser": "node scripts/qa-sales-browser.mjs",
     "qa:sales:e2e": "node scripts/qa-sales-e2e.mjs",
+    "qa:website-sales:ui": "node scripts/qa-sales-e2e.mjs --website-sales",
     "test:sales:migrations": "node --import tsx --test scripts/sales-migration-upgrade-tests.ts",
     "test:sales:final": "node --conditions=react-server --import tsx --test --test-concurrency=1 scripts/crm-service-contract-tests.ts scripts/crm-machine-auth-tests.ts scripts/approval-reference-tests.ts scripts/sales-client-recovery-tests.ts scripts/sales-http-receipt-tests.ts scripts/sales-route-integration-tests.ts scripts/sales-final-negative-tests.ts",
     "test:crm-machine-auth": "node --conditions=react-server --import tsx --test scripts/crm-machine-auth-tests.ts",
@@ -121,7 +122,19 @@
     "test:customer-onboarding": "node --conditions=react-server --import tsx --test scripts/customer-workspace-provisioning-tests.ts",
     "test:website-self-service": "node --conditions=react-server --import tsx --test --test-concurrency=1 scripts/website-integration-management-tests.ts scripts/website-chat-tests.ts scripts/native-assistant-late-authority-tests.ts && node --import tsx --test scripts/website-integration-ui-tests.ts && node --test scripts/website-widget-tests.mjs && node scripts/website-integration-browser-tests.mjs",
     "test:crm-autonomous-access": "node --conditions=react-server --import tsx --test --test-concurrency=1 scripts/crm-autonomous-access-tests.ts scripts/crm-autonomous-personal-source-tests.ts scripts/crm-autonomous-nonexecution-tests.ts scripts/crm-autonomous-business-authority-tests.ts scripts/crm-autonomous-modules-tests.ts scripts/crm-autonomous-preview-tests.ts scripts/crm-autonomous-core-profile-tests.ts",
-    "test:crm-autonomous-nonexecution": "node --conditions=react-server --import tsx --test scripts/crm-autonomous-nonexecution-tests.ts"
+    "test:crm-autonomous-nonexecution": "node --conditions=react-server --import tsx --test scripts/crm-autonomous-nonexecution-tests.ts",
+    "test:website-sales-ireland": "node --conditions=react-server --import tsx --test scripts/website-sales-ireland-tests.ts",
+    "test:website-sales-workbench": "node --conditions=react-server --import tsx --test scripts/website-sales-workbench-tests.ts",
+    "test:website-sales-workbench-client": "node --import tsx --test scripts/website-sales-workbench-client-tests.ts",
+    "qa:website-sales-workbench": "node scripts/qa-website-sales-workbench.mjs",
+    "test:website-sales-complete": "node --conditions=react-server --import tsx --test --test-concurrency=1 scripts/website-sales-ireland-tests.ts scripts/website-sales-discovery-tests.ts scripts/website-sales-workbench-tests.ts scripts/website-sales-machine-tests.ts scripts/website-sales-studio-tests.ts scripts/website-sales-studio-http-tests.ts scripts/website-sales-lifecycle-tests.ts scripts/website-sales-operations-tests.ts scripts/website-sales-conversation-tests.ts scripts/website-sales-topic-projection-tests.ts scripts/website-sales-enablement-tests.ts scripts/website-sales-studio-raster-tests.ts && node --import tsx --test scripts/website-sales-workbench-client-tests.ts scripts/website-sales-studio-client-tests.ts scripts/website-sales-lifecycle-client-tests.ts scripts/website-sales-write-barrier-tests.ts scripts/website-sales-operations-client-tests.ts scripts/website-sales-operations-receipt-tests.ts scripts/website-sales-enablement-client-tests.ts scripts/website-sales-studio-selection-tests.ts",
+    "qa:website-sales-enablement": "node scripts/qa-website-sales-enablement.mjs",
+    "test:website-sales-commerce": "node --conditions=react-server --import tsx --test --test-concurrency=1 scripts/website-sales-commerce-tests.ts scripts/website-sales-commerce-provider-tests.ts scripts/website-sales-commerce-source-tests.ts scripts/website-sales-commerce-host-tests.ts && node --import tsx --test scripts/website-sales-commerce-client-tests.ts scripts/website-sales-commerce-view-tests.ts",
+    "qa:website-sales-commerce": "node scripts/qa-website-sales-commerce.mjs",
+    "test:website-sales-advisory": "node --conditions=react-server --import tsx --test --test-concurrency=1 scripts/website-sales-advisory-schema-tests.ts scripts/website-sales-advisory-tests.ts scripts/website-sales-advisory-model-tests.ts scripts/website-sales-advisory-host-tests.ts scripts/website-sales-advisory-worker-tests.ts scripts/website-sales-buyer-http-tests.ts && node --import tsx --test scripts/website-sales-advisory-client-tests.ts scripts/website-sales-buyer-client-tests.ts scripts/website-sales-buyer-media-tests.ts && node --test scripts/website-sales-advisory-video-worker-cli-tests.mjs",
+    "test:website-sales-advisory-video": "node --conditions=react-server --import tsx --test --test-concurrency=1 scripts/website-sales-advisory-video-tests.ts scripts/website-sales-advisory-video-worker-tests.ts",
+    "test:website-sales-advisory-connected": "node --conditions=react-server --import tsx --test scripts/website-sales-advisory-connected-tests.ts",
+    "qa:website-sales-advisory": "node scripts/qa-website-sales-advisory.mjs"
   },
   "dependencies": {
     "@fontsource-variable/inter": "5.3.0",
@@ -147,7 +160,8 @@
     "server-only": "0.0.1",
     "sharp": "0.35.5",
     "yauzl": "3.4.0",
-    "ai": "^7.0.148"
+    "ai": "^7.0.148",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@playwright/test": "1.63.0",

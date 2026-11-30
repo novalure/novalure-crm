@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
+import dynamic from "next/dynamic";
 import { countActiveWorkspaceProjects, selectAuthoritativeCrmPresentation, unavailableCrmRelatedData, unavailableCrmSectionCollections } from "@/lib/crm-presentation-data";
 import { Notice as CommandNotice } from "../../design-c/components/ui";
 import { canAccessCrmBilling, getCrmSelfServiceEntries } from "@/lib/crm-self-service-navigation";
@@ -138,6 +139,10 @@ import {
 import { salesFetch as csrfFetch } from "@/lib/security/crm-sales-client";
 import { isLanguagePreference, type LanguagePreference } from "@/lib/crm-language";
 
+// Pending command recovery belongs to this browser session. Load the complete
+// internal workbench only when selected and avoid hydrating it from server markup.
+const WebsiteSalesWorkbench = dynamic(() => import("@/components/website-sales-workbench").then(module => module.WebsiteSalesWorkbench), { ssr: false });
+
 type DashboardSection =
   | "dashboard"
   | "marketing"
@@ -269,6 +274,7 @@ type NavigationEntryId =
   | "slaCockpit"
   | "systemReleases"
   | "studioWebsiteEnquiries"
+  | "websiteSales"
   | "studioKnowledgeAi"
   | "tasks"
   | "ticketsSupport"
@@ -364,6 +370,7 @@ const navigationPresets: Record<NavigationPresetId, NavigationPreset> = {
     navigationEntries: [
       "dashboard",
       "studioWebsiteEnquiries",
+      "websiteSales",
       "contacts",
       "pipelines",
       "tasks",
@@ -388,6 +395,7 @@ const navigationPresets: Record<NavigationPresetId, NavigationPreset> = {
       "workspaces",
       "projects",
       "leadInbox",
+      "websiteSales",
       "contacts",
       "pipelines",
       "tasks",
@@ -602,6 +610,7 @@ const navigationPresets: Record<NavigationPresetId, NavigationPreset> = {
       "dailyQueue",
       "properties",
       "leadInbox",
+      "websiteSales",
       "contacts",
       "pipelines",
       "deals",
@@ -639,6 +648,7 @@ const navigationPresets: Record<NavigationPresetId, NavigationPreset> = {
     mobilePanels: ["overdueSla", "meetings", "tasks"],
     navigationEntries: [
       "workspaces",
+      "websiteSales",
       "properties",
       "usersRoles",
       "dataHygiene",
@@ -727,6 +737,7 @@ const navigationEntries: Record<NavigationEntryId, NavigationEntry> = {
   slaCockpit: { id: "slaCockpit", section: "leadInbox" },
   systemReleases: { id: "systemReleases", section: "settings" },
   studioWebsiteEnquiries: { id: "studioWebsiteEnquiries", section: "leadInbox" },
+  websiteSales: { id: "websiteSales", section: "leadInbox" },
   studioKnowledgeAi: { id: "studioKnowledgeAi", section: "knowledge" },
   tasks: { id: "tasks", section: "tasks" },
   ticketsSupport: { id: "ticketsSupport", section: "customerSuccess" },
@@ -1234,6 +1245,7 @@ const navigationEntryHashes: Partial<Record<NavigationEntryId, string>> = {
   settings: "settings",
   systemReleases: "system-releases",
   studioWebsiteEnquiries: "website-enquiries",
+  websiteSales: "website-sales",
   studioKnowledgeAi: "studio-knowledge-ai",
   workspaces: "workspaces",
 };
@@ -1280,6 +1292,7 @@ function readInitialSection(fallbackSection: DashboardSection = "dashboard"): Da
     kunden: "managedService",
     leadinbox: "leadInbox",
     "lead-inbox": "leadInbox",
+    "website-sales": "leadInbox",
     jarvis: "analysis",
     meeting: "calendar",
     meetings: "calendar",
@@ -3399,6 +3412,7 @@ export function CrmWorkspace({
     billing: getAiBillingNavigationLabel(language),
     aiBillingAdmin: language === "de" ? "KI-Buchungsanfragen" : "AI booking requests",
     aiAssistant: language === "de" ? "KI-Assistent" : "AI assistant",
+    websiteSales: language === "de" ? "Website-Vertrieb" : "Website sales",
   };
   const marketingNavigationEntries: NavigationEntryId[] = marketingNavigation?.workspaceId === activeWorkspace.id &&
     marketingNavigation.entryId === activeNavigationEntryId && normalizedActivePreset.navigationEntries.includes("marketing")
@@ -3412,6 +3426,8 @@ export function CrmWorkspace({
       : marketingNavigationEntries;
   const billingProductRole = activeWorkspace.productRole ?? workspaceContext.productRole;
   const enabledNavigationEntryIds = getCrmSelfServiceEntries(taskNavigationEntries, billingProductRole).filter((entryId) => {
+    if (entryId === "websiteSales" && (workspaceContext.operatingModel !== "novalure_internal" ||
+      !hasProductCapability(billingProductRole, "novalure:internal"))) return false;
     if (entryId === "billing") return canAccessCrmBilling(billingProductRole);
     if (entryId === "aiBillingAdmin") return ["platform_admin", "novalureAdmin"].includes(billingProductRole) && workspaceContext.operatingModel === "novalure_internal";
     if (isStudioNavigation) {
@@ -4689,6 +4705,8 @@ export function CrmWorkspace({
               <AiBillingAdminPanel key={activeWorkspace.id} workspaceId={activeWorkspace.id} language={language} />
             ) : visibleActiveNavigationEntry.id === "aiAssistant" ? (
               <CrmAiAssistant key={activeWorkspace.id} workspaceId={activeWorkspace.id} projectId={activeProjectId === "all" ? null : activeProjectId} language={language} />
+            ) : !sectionScopeUnavailable && visibleActiveNavigationEntry.id === "websiteSales" ? (
+              <WebsiteSalesWorkbench key={`${activeWorkspace.id}:${activeProjectId}`} actorId={sessionUserId} workspaceId={activeWorkspace.id} language={language} initialProjectId={activeProject?.id ?? null} />
             ) : unavailableSectionCollections.length || sectionScopeUnavailable || relatedSectionUnavailable || sessionOnlySectionUnavailable ? (
               <section className="dc-card rounded-xl border border-stone-200 bg-white" data-crm-source-unavailable role="status">
                 <h2>{language === "de" ? "Daten für diesen Bereich nicht verfügbar" : "Data for this section is unavailable"}</h2>
