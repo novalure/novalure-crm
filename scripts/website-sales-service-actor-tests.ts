@@ -18,7 +18,7 @@ import { CRM_MACHINE_AUDIENCE, CRM_MACHINE_ENVIRONMENT, CRM_MACHINE_ISSUER, CRM_
   CRM_MACHINE_PROJECT_ID, CRM_MACHINE_SUBJECT, type CrmMachineAuthOptions } from "../src/lib/crm-machine-auth";
 import { handleWebsiteSalesMachine, websiteSalesMachineContract, websiteSalesMachinePath,
   websiteSalesMachineDelegationDomain, type WebsiteSalesMachineRequest, type WebsiteSalesMachineOptions } from "../src/lib/website-sales-machine";
-import { registerWebsiteSalesMachineAccess, type WebsiteSalesRegistrationOptions } from "../src/lib/website-sales-machine-registration";
+import { registerWebsiteSalesMachineAccess, type WebsiteSalesMachineRegistration, type WebsiteSalesRegistrationOptions } from "../src/lib/website-sales-machine-registration";
 
 type ActorData = { id: string; authIdentityId: string; identityPurpose: string; workloadRegistered: boolean; grantRegistered: boolean };
 type ResultBody = { data?: ActorData; persisted?: boolean; replayed?: boolean; status?: string; code?: string; auditReference?: string; commandId?: string };
@@ -35,6 +35,8 @@ test("service identities: real cookie/MFA/CSRF provisioner, restricted owners, a
   const externalAttempts: string[] = [], relayErrors: unknown[] = [];
   const cookies = new Map<string, string>();
   let personal: AppSession, original: ServiceActorProvisionInput, receipt: ResultBody & { data: ActorData };
+  let verifyProjectWriteGrantLifecycle: ((prior: WebsiteSalesMachineRegistration,
+    assertRead: (grantId: string, expectedStatus: number) => Promise<void>) => Promise<void>) | undefined;
   const jar = () => [...cookies].map(([name, value]) => `${name}=${value}`).join("; ");
   try {
     Object.assign(process.env, { DATABASE_URL: `postgresql://${f.db.role}@127.0.0.1:${f.db.port}/neondb`, NODE_ENV: "test", CRM_LOCAL_TEST_DATABASE: "1", NOVALURE_AUTH_STRICT: "1",
@@ -122,7 +124,7 @@ test("service identities: real cookie/MFA/CSRF provisioner, restricted owners, a
         role: "agent", product_role: "novalure_operator", status: "active", can_read: true, can_edit_deals: false, can_move_deals: false, can_close_deals: false, can_reopen_deals: false });
       assert.deepEqual(await effects(), { identities: 1, members: 1, permissions: 1, receipts: 1, events: 1 });
     });
-    await t.test("explicit service-project permission CAS, replay, revocation and retired-grant admission use the same real Owner route", async () => {
+    await t.test("explicit service-project permission CAS, replay and revocation use the same real Owner route", async () => {
       const path = "/api/settings/access/service-actors/project-permission";
       type Reply = { data?: ServiceProjectPermission; persisted?: boolean; replayed?: boolean; commandId?: string; auditReference?: string; status?: string };
       const readPermission = async (actor = receipt.data.id, project = f.projectId) => request(path + "?" + new URLSearchParams({ workspaceId: f.workspaceId, projectId: project, serviceActorId: actor }),
@@ -156,16 +158,60 @@ test("service identities: real cookie/MFA/CSRF provisioner, restricted owners, a
       await update(grant); assert.equal((await read()).version, 2); assert.equal((await read()).canEditDeals, false, "receipt replay never re-grants a revoked permission");
       assert.deepEqual(await machineCounts(), beforeMachine);
 
-      assert.equal((await update(command(await read(), true))).status, 200);
-      await f.register(f.registration({ workloadActorId: receipt.data.id, actorId: receipt.data.id,
-        scopes: ["crm.website-sales.read", "crm.website-sales.observe", "crm.website-sales.reconcile"] }));
-      assert.equal((await update(command(await read(), false))).status, 200);
-      const afterRevoke = await read(); assert.equal(afterRevoke.version, 4); assert.equal(afterRevoke.canEditDeals, false);
-      assert.equal((await update(command(afterRevoke, true))).status, 403, "an unretired old write grant prevents implicit reactivation");
-      assert.equal((await read()).version, 4);
-      const contenders = [command(afterRevoke, false), command(afterRevoke, false)];
-      const concurrent = await Promise.all(contenders.map(value => update(value)));
-      assert.deepEqual(concurrent.map(value => value.status).sort(), [200, 409]); assert.equal((await read()).version, 5);
+      // The fixture's original identity slot belongs to f.legacy. Preserve the
+      // existing M3 legacy/READ replacement proof before extending that actual
+      // READ winner through the same legitimate original-authority lifecycle.
+      verifyProjectWriteGrantLifecycle = async (prior, assertRead) => {
+        assert.equal(prior.workloadActorId, receipt.data.id); assert.equal(prior.actorId, receipt.data.id);
+        assert.deepEqual(prior.scopes, ["crm.website-sales.read"]);
+        await assertRead(prior.grantId, 200);
+        type PriorSnapshot = { workload: Record<string, unknown>; grants: Record<string, unknown>[]; events: Record<string, unknown>[] };
+        const priorSnapshot = async () => (await f.db.admin.query(`select jsonb_build_object(
+          'workload',(select to_jsonb(w) from crm_website_sales_machine_workloads w where id=$1 and workspace_id=$3),
+          'grants',(select coalesce(jsonb_agg(to_jsonb(g) order by id),'[]'::jsonb) from crm_website_sales_machine_grants g where workload_id=$1 and workspace_id=$3),
+          'events',(select coalesce(jsonb_agg(to_jsonb(e) order by grant_id,nonce),'[]'::jsonb) from crm_website_sales_machine_events e where grant_id=$2 and workspace_id=$3)) data`,
+        [prior.workloadId, prior.grantId, f.workspaceId])).rows[0].data as PriorSnapshot;
+        const before = await priorSnapshot(); assert.equal(before.workload.revoked_at, null);
+        assert.deepEqual(before.grants.map(value => value.id), [prior.grantId]);
+        const next = f.registration({ workloadActorId: receipt.data.id, actorId: receipt.data.id,
+          scopes: ["crm.website-sales.read", "crm.website-sales.observe", "crm.website-sales.reconcile"],
+          authorityReference: "SYNTHETIC READ-to-WRITE replacement " + randomUUID(),
+          replacesWorkload: { workloadId: prior.workloadId, authorityReference: prior.authorityReference } });
+        let reconciliations = 0;
+        assert.equal((await update(command(await read(), true))).status, 200);
+        await f.register(next, { assertOriginalOperationsReconciled: async binding => {
+          assert.equal(binding.workloadId, prior.workloadId); assert.equal(binding.workspaceId, f.workspaceId);
+          assert.equal(binding.actorId, prior.workloadActorId); assert.equal(binding.authorityReference, prior.authorityReference);
+          assert.deepEqual(binding.grantIds, [prior.grantId]); assert.deepEqual(await priorSnapshot(), before);
+          // This isolated fixture has no external sender or UNKNOWN queue. Its
+          // exact original events must have resolved outcomes; no host claim.
+          assert(before.events.length > 0);
+          assert(before.events.every(event => event.outcome === "SUCCESS" || event.outcome === "NOT_FOUND"));
+          reconciliations++;
+        } });
+        assert.equal(reconciliations, 1);
+        const retired = await priorSnapshot(); assert(retired.workload.revoked_at);
+        assert.deepEqual({ ...retired.workload, revoked_at: before.workload.revoked_at }, before.workload);
+        assert.deepEqual(retired.grants, before.grants); assert.deepEqual(retired.events, before.events);
+        const live = (await f.db.admin.query("select id from crm_website_sales_machine_workloads where identity_id=$1 and revoked_at is null", [before.workload.identity_id])).rows;
+        assert.deepEqual(live.map(value => value.id), [next.workloadId]);
+        const profile = (await f.db.admin.query(`select w.actor_user_id workload_actor,g.actor_user_id grant_actor,
+          w.service_actor_profile workload_profile,g.service_actor_profile grant_profile,g.scopes
+          from crm_website_sales_machine_workloads w join crm_website_sales_machine_grants g on g.workload_id=w.id
+          where w.id=$1 and g.id=$2`, [next.workloadId, next.grantId])).rows[0];
+        assert.deepEqual(profile, { workload_actor: receipt.data.id, grant_actor: receipt.data.id,
+          workload_profile: "noninteractive_v1", grant_profile: "noninteractive_v1", scopes: [...next.scopes] });
+        await assertRead(prior.grantId, 403); await assertRead(next.grantId, 200);
+        assert.deepEqual(await priorSnapshot(), retired, "old grant denial preserves its original history");
+        assert.equal((await update(command(await read(), false))).status, 200);
+        const afterRevoke = await read(); assert.equal(afterRevoke.version, 4); assert.equal(afterRevoke.canEditDeals, false);
+        await assertRead(next.grantId, 403);
+        assert.equal((await update(command(afterRevoke, true))).status, 403, "an unretired old write grant prevents implicit reactivation");
+        assert.equal((await read()).version, 4);
+        const contenders = [command(afterRevoke, false), command(afterRevoke, false)];
+        const concurrent = await Promise.all(contenders.map(value => update(value)));
+        assert.deepEqual(concurrent.map(value => value.status).sort(), [200, 409]); assert.equal((await read()).version, 5);
+      };
 
       const extra = await call(input()); assert.equal(extra.status, 200); assert(extra.body.data);
       await f.db.admin.query("update workspace_users set status='suspended' where id=$1", [extra.body.data.id]);
@@ -393,6 +439,10 @@ test("service identities: real cookie/MFA/CSRF provisioner, restricted owners, a
         join crm_website_sales_machine_grants g on g.id=e.grant_id and g.workspace_id=e.workspace_id and g.actor_user_id=e.actor_user_id
           and g.project_id=e.project_id and g.company_id=e.company_id and g.department_id=e.department_id and g.agent_id=e.agent_id and g.task_id=e.task_id
         join crm_website_sales_machine_workloads w on w.id=g.workload_id and w.workspace_id=g.workspace_id where e.grant_id=$1`, [f.legacy.grantId])).rows[0].n, before.events.length);
+      assert(verifyProjectWriteGrantLifecycle);
+      await verifyProjectWriteGrantLifecycle(winner, async (grantId, expectedStatus) => {
+        assert.equal((await machine(read(), grantId)).status, expectedStatus);
+      });
     });
     await t.test("human login/reset/invite/reactivation and durable credential/purpose/member mutations stay closed", async () => {
       const member = String(receipt.data.id), identity = String(receipt.data.authIdentityId), before = await effects();
