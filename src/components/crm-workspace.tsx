@@ -31,6 +31,7 @@ import { CrmAnalysisBot } from "@/components/crm-analysis-bot";
 import { isVisibleBusinessRecord, selectVisibleBusinessRecords } from "@/components/crm-business-visibility";
 import { ContactCommandCenter } from "@/components/contact-command-center";
 import { CustomerAccessCockpit } from "@/components/customer-access-cockpit";
+import { WebsiteSalesServiceActorPanel } from "@/components/website-sales-service-actor-panel";
 import { PartnerCooperationWorkspace } from "@/components/partner-cooperation-workspace";
 import { DailyQueueBoard } from "@/components/daily-queue-board";
 import { DashboardOverview } from "@/components/dashboard-overview";
@@ -4932,6 +4933,13 @@ export function CrmWorkspace({
 
             {visibleActiveSection === "customerAccess" ? (
               <>
+              <WebsiteSalesServiceActorPanel
+                key={`${sessionUserId}:${sessionWorkspace.id}:${activeWorkspace.id}:${sessionRole}:${sessionProductRole}:${workspaceContext.operatingModel}:${activeProjectId ?? "all"}`}
+                workspaceId={activeWorkspace.id} actorId={sessionUserId} sessionWorkspaceId={sessionWorkspace.id}
+                sessionRole={sessionRole} operatingModel={workspaceContext.operatingModel}
+                canManage={scopeHydrated && !projectScopeInvalid && hasAppPermission(sessionRole, "crm:write") && hasProductCapability(sessionProductRole, "settings:manage")}
+                contextProjectId={activeProject?.id ?? null} projects={allProjects} language={language}
+              />
               <CustomerAccessCockpit
                 key={activeWorkspace.id}
                 activeProjectId={activeProjectId}

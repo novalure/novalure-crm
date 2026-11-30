@@ -79,6 +79,42 @@ Old actors, grants, events, receipts and FK endpoints remain unchanged.
 
 ## Operation and recovery boundaries
 
+### Personal Owner entry in the existing access settings
+
+The Customer access / Users and roles area contains a four-field Sales service
+account form: an existing internal Web Design project, a new service address,
+display name and explicit authority reference. It is rendered only for the
+actual `sessionRole=owner`, the canonical internal workspace and existing
+`crm:write` / `settings:manage` permissions. An Admin or a navigation profile
+does not gain Owner authority from this entry.
+
+The client uses the existing same-origin `csrfFetch` and the unchanged
+`/api/settings/access/service-actors` endpoint. Before each requested operation,
+the normal session GET must still identify the same personal Cookie Owner and
+workspace. The server independently rechecks active human credentials, persisted
+MFA, current membership and exact project write authority.
+The new UI also sends its original actor ID in `X-Novalure-Expected-Actor` on
+both Provision and Reconcile. The route rejects a present invalid or different
+pin before calling the provisioner, including a different otherwise valid Owner
+cookie arriving between the session read and CSRF/dispatch. The header grants
+no authority. Existing clients without it retain their existing contract and
+all original guards; this does not add atomic actor binding to those clients.
+
+Each submitted attempt receives one UUIDv4 idempotency/correlation pair and a
+fixed original payload, saved before dispatch in tab-scoped recovery storage.
+Only the non-credential request fields and actor/workspace/context references
+are stored: no cookies, CSRF values, passwords or authentication responses.
+An unknown outcome disables a new submission. The explicit Reconcile button
+uses the original endpoint, fields and metadata, changing only `operation`.
+`NOT_FOUND`, a denied read or an invalid reply retains the original; no automatic
+retry or replacement is offered. A different actor, workspace or surrounding
+project context cannot continue it. Return to the original authorized context
+before reconciliation. Damaged recovery remains blocked.
+
+This entry does not supply real operator inputs, register a workload or grant,
+or establish a usable Owner session. Publishing its source and performing any
+real provisioning remain separate, target-bound release and operator steps.
+
 No target email, actor, project, company, public key or real authority is supplied
 by this source. Later provisioning uses explicit verified operator inputs and the
 existing protected endpoint. A separate, scoped registration is still necessary
