@@ -44,7 +44,9 @@ export async function startServiceActorProfileFixture() {
       await c.query("set local createrole_self_grant=''");
       await c.query(`create role ${META} nologin noinherit nosuperuser nobypassrls nocreatedb nocreaterole noreplication`);
       const original = await edges(c, META);
-      await c.query(`grant ${META} to neondb_owner with admin true,inherit false,set true granted by current_user`);
+      // The PG17 bootstrap-granted creator ADMIN edge stays untouched.
+      // Open a separate self-granted SET-only edge, then revoke only that edge.
+      await c.query(`grant ${META} to neondb_owner with admin false,inherit false,set true granted by current_user`);
       await c.query(`grant usage,create on schema public to ${META}`);
       for (const [table, reads, updates] of COLUMNS) {
         if (reads.length) await c.query(`grant select(${reads.join(",")}) on public.${table} to ${META}`);
@@ -56,7 +58,7 @@ export async function startServiceActorProfileFixture() {
       for (const table of PRIVATE) await c.query(`alter table public.${table} owner to ${META}`);
       for (const signature of FUNCTIONS) await c.query(`alter function public.${signature} owner to ${META}`);
       await c.query(`revoke create on schema public from ${META}`);
-      await c.query(`grant ${META} to neondb_owner with admin true,inherit false,set false granted by current_user`);
+      await c.query(`revoke ${META} from neondb_owner granted by current_user`);
       assert.deepEqual(await edges(c, META), original, "149-style exact creator edge restored");
       await c.query("commit");
     } catch (error) { await c.query("rollback"); throw error; } finally { c.release(); }
@@ -85,7 +87,7 @@ export async function startServiceActorProfileFixture() {
       const before = await edges(client, role);
       try {
         assert.equal(before.length, 1); assert.equal(before[0].admin_option, true); assert.equal(before[0].inherit_option, false); assert.equal(before[0].set_option, false);
-        await client.query(`grant ${role} to neondb_owner with admin true,inherit false,set true granted by current_user`);
+        await client.query(`grant ${role} to neondb_owner with admin false,inherit false,set true granted by current_user`);
         await client.query(`set role ${role}`);
         await client.query("select set_config('app.tenant_id',$1,false)", [workspaceId]);
         return await callback(client);
@@ -93,7 +95,7 @@ export async function startServiceActorProfileFixture() {
         // A failed caller may leave its own transaction aborted. Restore only
         // this fixture connection/edge, never relax runtime roles or policies.
         await client.query("rollback"); await client.query("reset role"); await client.query("reset app.tenant_id");
-        await client.query(`grant ${role} to neondb_owner with admin true,inherit false,set false granted by current_user`);
+        await client.query(`revoke ${role} from neondb_owner granted by current_user`);
         assert.deepEqual(await edges(client, role), before); client.release();
       }
     };
@@ -110,15 +112,15 @@ export async function startServiceActorProfileFixture() {
     try {
       await install.query("begin"); await install.query(await sql("website_sales_service_identity_prepare"));
       const purposeEdges = await edges(install, PURPOSE), metaEdges = await edges(install, META);
-      await install.query(`grant usage,create on schema public to ${PURPOSE};grant ${PURPOSE} to neondb_owner with admin true,inherit false,set true granted by current_user;set local role ${PURPOSE}`);
+      await install.query(`grant usage,create on schema public to ${PURPOSE};grant ${PURPOSE} to neondb_owner with admin false,inherit false,set true granted by current_user;set local role ${PURPOSE}`);
       await install.query(await sql("website_sales_service_identity_runtime")); await install.query("reset role");
-      await install.query(`grant create on schema public to ${META};grant ${META} to neondb_owner with admin true,inherit false,set true granted by current_user;set local role ${META}`);
+      await install.query(`grant create on schema public to ${META};grant ${META} to neondb_owner with admin false,inherit false,set true granted by current_user;set local role ${META}`);
       await install.query(await sql("website_sales_service_identity_lock"));
       await install.query(await sql("website_sales_workload_replacement")); await install.query("reset role");
       await install.query(await sql("website_sales_service_identity_finalize"));
       for (const role of [META, PURPOSE]) {
         await install.query(`revoke create on schema public from ${role}`);
-        await install.query(`grant ${role} to neondb_owner with admin true,inherit false,set false granted by current_user`);
+        await install.query(`revoke ${role} from neondb_owner granted by current_user`);
       }
       assert.deepEqual(await edges(install, PURPOSE), purposeEdges); assert.deepEqual(await edges(install, META), metaEdges);
       await install.query("commit");
