@@ -1,9 +1,19 @@
 const en = {
+  discovery: {
+    title: "Review a company from public sources", intro: "Load a prepared source record and check for existing CRM records. Registration is a separate, explicit step; it grants no contact permission.",
+    file: "Prepared source record", fileHint: "Choose the reviewed source file. It is read here before you decide to send it to the CRM.", source: "Source", openSource: "Open source", observed: "Observed", expires: "Review by", ireland: "Ireland",
+    match: "Check existing records", working: "Checking…", company: "Company selection", location: "Existing location", choose: "Select…", createCompany: "Create the reviewed company", newLocation: "Register this reviewed address for the selected company.",
+    matched: "A matching company and address exist. Review and select them to reuse the existing records.", ambiguous: "Several records may match. Explicitly review the company and location before continuing.", newCandidate: "Review the company selection and the source address before registering.",
+    reason: "Reason for this selection", reviewed: "I checked the company, address, source facts and existing matches.", register: "Confirm company and location", readOnly: "Your current project permissions allow matching, but do not allow registration.",
+    invalidSource: "This source file is invalid or outside the supported company-and-location scope. Use the reviewed file without contacts.", denied: "The CRM could not confirm this step. Check the current project access, source dates and selection before continuing.",
+    unknown: "The original registration result is not confirmed. Keep this browser session and check that original action before starting another.", notFound: "The original action is not yet visible. It may still finish. You can check again or resubmit only that unchanged original action.",
+    reconcile: "Check original result", retry: "Resubmit unchanged original", recoveryInvalid: "The saved original cannot be read safely. Keep this browser session and ask an administrator to reconcile it. Do not register a replacement.", saved: "Company and location confirmed in the CRM. No contact permission was granted.",
+  },
   title: "Website Sales Ireland", intro: "Turn a verified company location and current research into a qualified opportunity and an internal proposal draft.",
   languageFallback: "This workbench is available in English and German. English is shown for your selected language.",
   project: "Website project", company: "Company", location: "Company location", contact: "Contact", choose: "Select…", more: "Load more", refresh: "Refresh current state",
   projectEmpty: "No accessible website project is available. Create or request access to an internal website project first.",
-  companyEmpty: "No companies are available in this project. Add the company to Contacts before starting research.",
+  companyEmpty: "No companies are available in this project. Review a company from public sources or add it to Contacts before starting research.",
   locationEmpty: "Register the relevant Irish location to begin. A shared domain or platform is not a location identity.",
   noSelection: "Choose a company and its location to open the research record.", loading: "Loading current CRM data…", loadError: "The current CRM state could not be loaded. Refresh before continuing.",
   readOnly: "You can review this record. Your current project permissions do not allow changes.", pipelineMissing: "Configure the project's sales pipeline before qualifying an opportunity.",
@@ -35,6 +45,16 @@ const en = {
 };
 type Copy = { [K in keyof typeof en]: typeof en[K] extends string ? string : { [P in keyof typeof en[K]]: string } };
 const de: Copy = {
+  discovery: {
+    title: "Unternehmen aus öffentlichen Quellen prüfen", intro: "Laden Sie einen vorbereiteten Quellenbeleg und gleichen Sie vorhandene CRM-Datensätze ab. Die Anlage erfolgt erst nach Ihrer ausdrücklichen Bestätigung und erteilt keine Kontaktfreigabe.",
+    file: "Vorbereiteter Quellenbeleg", fileHint: "Wählen Sie die geprüfte Quelldatei. Sie wird zunächst hier gelesen, bevor Sie sie an das CRM übermitteln.", source: "Quelle", openSource: "Quelle öffnen", observed: "Beobachtet", expires: "Erneut prüfen bis", ireland: "Irland",
+    match: "Vorhandene Datensätze abgleichen", working: "Wird abgeglichen…", company: "Unternehmen auswählen", location: "Vorhandener Standort", choose: "Auswählen…", createCompany: "Geprüftes Unternehmen neu anlegen", newLocation: "Diese geprüfte Adresse für das ausgewählte Unternehmen erfassen.",
+    matched: "Ein passendes Unternehmen mit dieser Adresse ist vorhanden. Prüfen und wählen Sie die bestehenden Datensätze aus.", ambiguous: "Mehrere Datensätze könnten passen. Prüfen Sie Unternehmen und Standort vor dem Fortfahren ausdrücklich.", newCandidate: "Prüfen Sie die Unternehmensauswahl und die belegte Adresse vor der Erfassung.",
+    reason: "Begründung für diese Zuordnung", reviewed: "Ich habe Unternehmen, Adresse, Quellenangaben und vorhandene Treffer geprüft.", register: "Unternehmen und Standort bestätigen", readOnly: "Ihre aktuellen Projektrechte erlauben den Abgleich, aber keine Anlage.",
+    invalidSource: "Die Quelldatei ist ungültig oder liegt außerhalb der unterstützten Unternehmens- und Standortprüfung. Verwenden Sie den geprüften Beleg ohne Kontakte.", denied: "Das CRM konnte diesen Schritt nicht bestätigen. Prüfen Sie den aktuellen Projektzugriff, die Quellenfristen und Ihre Auswahl.",
+    unknown: "Das Ergebnis der ursprünglichen Anlage ist unbestätigt. Behalten Sie diese Browsersitzung und prüfen Sie zuerst diesen ursprünglichen Vorgang.", notFound: "Der ursprüngliche Vorgang ist noch nicht sichtbar und könnte noch abgeschlossen werden. Prüfen Sie erneut oder übermitteln Sie ausschließlich denselben unveränderten Auftrag.",
+    reconcile: "Ursprüngliches Ergebnis prüfen", retry: "Unveränderten Auftrag erneut übermitteln", recoveryInvalid: "Der gespeicherte Originalauftrag kann nicht sicher gelesen werden. Behalten Sie diese Browsersitzung und lassen Sie ihn administrativ abgleichen. Legen Sie keinen Ersatzvorgang an.", saved: "Unternehmen und Standort im CRM bestätigt. Es wurde keine Kontaktfreigabe erteilt.",
+  },
   title: "Website-Vertrieb Irland", intro: "Überführen Sie einen geprüften Unternehmensstandort und aktuelle Recherche in eine qualifizierte Verkaufschance und einen internen Angebotsentwurf.",
   languageFallback: "Dieser Arbeitsbereich ist auf Deutsch und Englisch verfügbar. Für Ihre gewählte Sprache wird Englisch angezeigt.",
   project: "Website-Projekt", company: "Unternehmen", location: "Unternehmensstandort", contact: "Ansprechperson", choose: "Auswählen…", more: "Weitere laden", refresh: "Aktuellen Stand laden",

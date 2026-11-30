@@ -183,6 +183,47 @@ async function fillResearch(pathValue = "NO_WEBSITE") {
 try {
   await step("ordinary password, actual TOTP verification and server-issued MFA session", login);
   await step("internal CRM navigation reaches the project-scoped Website Sales workbench", () => open());
+  await step("reviewed Discovery source uses explicit normal-session matching and reuses its canonical company and location", async () => {
+    const project = fixture.websiteSales.projects[0], candidateId = randomUUID();
+    const companyName = "SYNTHETIC Discovery " + candidateId.slice(0, 8);
+    const candidate = { candidateId, companyName, countryCode: "IE", locationLabel: "Dublin", address: "17 Synthetic Discovery Lane",
+      domain: null, contacts: [], sourceReferences: [{ sourceId: "synthetic-discovery-public-source", sourceUrl: "https://example.invalid/discovery",
+        contentDigest: "a".repeat(64), quote: companyName + " at 17 Synthetic Discovery Lane in Dublin.",
+        observedAt: new Date(Date.now() - 60_000).toISOString(), validUntil: new Date(Date.now() + 3600_000).toISOString() }] };
+    const file = { name: "reviewed-synthetic-source.json", mimeType: "application/json",
+      buffer: Buffer.from(JSON.stringify({ schema: "sales-public-discovery-preparation/v1", candidate })) };
+    const panel = page.locator("[data-website-sales-discovery]");
+    await panel.getByLabel("Vorbereiteter Quellenbeleg", { exact: false }).setInputFiles(file);
+    await expect(panel.locator("[data-discovery-source]")).toContainText(companyName);
+    assert.equal((await admin.query("select count(*)::int as count from organizations where workspace_id=$1 and metadata->>'discoveryCandidateId'=$2", [fixture.workspaceId, candidateId])).rows[0].count, 0);
+    await panel.getByRole("button", { name: "Vorhandene Datensätze abgleichen", exact: true }).click();
+    await panel.getByLabel("Unternehmen auswählen", { exact: false }).selectOption("new");
+    await panel.getByLabel("Begründung für diese Zuordnung", { exact: false }).fill("Synthetic reviewed company and source address; no contact authority.");
+    await panel.getByLabel("Ich habe Unternehmen, Adresse", { exact: false }).check();
+    const registered = page.waitForResponse(response => new URL(response.url()).pathname === "/api/crm/website-sales/discovery"
+      && response.request().method() === "POST" && response.request().postDataJSON()?.operation === "register");
+    await panel.getByRole("button", { name: "Unternehmen und Standort bestätigen", exact: true }).click();
+    assert.equal((await registered).status(), 200);
+    await expect(panel).toContainText("Unternehmen und Standort im CRM bestätigt.");
+    const saved = await admin.query("select o.id as company_id,l.id as location_id,l.registration_basis from organizations o join crm_company_locations l on l.workspace_id=o.workspace_id and l.project_id=o.project_id and l.company_id=o.id where o.workspace_id=$1 and o.project_id=$2 and o.metadata->>'discoveryCandidateId'=$3", [fixture.workspaceId, project.projectId, candidateId]);
+    assert.equal(saved.rowCount, 1); assert.equal(saved.rows[0].registration_basis, "SESSION_ATTESTED");
+    await expect(page.locator("[data-website-sales-workbench]").getByLabel("Unternehmen", { exact: true })).toHaveValue(saved.rows[0].company_id);
+    await panel.getByLabel("Vorbereiteter Quellenbeleg", { exact: false }).setInputFiles(file);
+    await panel.getByRole("button", { name: "Vorhandene Datensätze abgleichen", exact: true }).click();
+    await expect(panel.getByLabel("Unternehmen auswählen", { exact: false }).locator('option[value="new"]')).toHaveCount(0);
+    await panel.getByLabel("Unternehmen auswählen", { exact: false }).selectOption(saved.rows[0].company_id);
+    await panel.getByLabel("Vorhandener Standort", { exact: false }).selectOption(saved.rows[0].location_id);
+    await panel.getByLabel("Begründung für diese Zuordnung", { exact: false }).fill("Reuse exactly the previously registered synthetic company and address.");
+    await panel.getByLabel("Ich habe Unternehmen, Adresse", { exact: false }).check();
+    const reused = page.waitForResponse(response => new URL(response.url()).pathname === "/api/crm/website-sales/discovery"
+      && response.request().method() === "POST" && response.request().postDataJSON()?.operation === "register");
+    await panel.getByRole("button", { name: "Unternehmen und Standort bestätigen", exact: true }).click();
+    assert.equal((await reused).status(), 200);
+    await expect(panel).toContainText("Unternehmen und Standort im CRM bestätigt.");
+    assert.equal((await admin.query("select count(*)::int as count from organizations where workspace_id=$1 and metadata->>'discoveryCandidateId'=$2", [fixture.workspaceId, candidateId])).rows[0].count, 1);
+    assert.equal((await admin.query("select count(*)::int as count from contacts where workspace_id=$1 and organization_id=$2", [fixture.workspaceId, saved.rows[0].company_id])).rows[0].count, 0);
+    await open();
+  });
   await step("desktop, tablet, phone and reduced-motion workbench layouts fit the viewport", async () => {
     await selectCompany();
     await screenshot("workbench-desktop", { width: 1440, height: 1000 });
