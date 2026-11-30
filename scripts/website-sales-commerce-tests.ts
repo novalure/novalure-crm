@@ -159,13 +159,13 @@ test('commerce canonical offer, native owner approval, outbox and verified finan
     }});
     try{
      await blocker.query('begin');await blocker.query('select pg_advisory_xact_lock(hashtextextended($1,0))',[`website-sales-operations:${ws}:${project}`]);
-     const denied=dispatchWebsiteSalesCommerceJob(host,{jobId:offerJobId,leaseToken:claimed.leaseToken,payloadDigest:claimed.payloadDigest},async()=>{sends++;return{outcome:'ACCEPTED',providerReference:'SHOULD-NOT-SEND',receiptDigest:'a'.repeat(64)};}).then(()=>null,error=>error as {code?:string});
+     const denied:Promise<{code?:string}|null>=dispatchWebsiteSalesCommerceJob(host,{jobId:offerJobId,leaseToken:claimed.leaseToken,payloadDigest:claimed.payloadDigest},async()=>{sends++;return{outcome:'ACCEPTED',providerReference:'SHOULD-NOT-SEND',receiptDigest:'a'.repeat(64)};}).then(()=>null,error=>error as {code?:string});
      await attempted;let waiting=false;
      for(let i=0;i<100&&!waiting;i++){waiting=(await db.admin.query("select exists(select 1 from pg_locks l join pg_stat_activity a on a.pid=l.pid where not l.granted and l.locktype='advisory' and a.usename='commerce_private_executor') as waiting")).rows[0].waiting;if(!waiting)await new Promise(resolve=>setTimeout(resolve,10));}
      assert.equal(waiting,true,'The real dispatcher must be waiting behind the held project lock');assert.equal(checks,1);
      if(mode==='expiry')await new Promise(resolve=>setTimeout(resolve,Math.max(0,expiresAt-Date.now()+25)));
      else if(mode==='revoked')revoked=true;else changed=true;
-     await blocker.query('commit');const rejected=await denied;
+     await blocker.query('commit');const rejected:{code?:string}|null=await denied;
      assert.equal(rejected?.code,mode==='changed'?'COMMERCE_EXECUTOR_AUTHORITY_CHANGED':'COMMERCE_EXECUTOR_AUTHORITY_REQUIRED');assert.equal(sends,0);
      assert.deepEqual((await db.admin.query('select to_jsonb(j) as state from crm_website_sales_commerce_jobs j where id=$1',[offerJobId])).rows[0].state,untouched);
     }finally{try{await blocker.query('rollback');}finally{blocker.release();}}
