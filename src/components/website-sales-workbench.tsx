@@ -317,8 +317,8 @@ function Workbench({ workspaceId, actorId, language, initialProjectId }: Workben
     {!pending && (studioRecovery || lifecycleRecovery || operationsRecovery||enablementRecovery||commerceRecovery||advisoryRecovery) ? <Notice tone="warning" announce="polite">{copy.unknown}</Notice> : null}
     {notice ? <Notice tone={notice === "saved" ? "success" : "danger"} announce={notice === "saved" ? "polite" : "assertive"}>{notice === "saved" ? copy.saved : copy.denied}</Notice> : null}
     {failed ? <Notice tone="danger" announce="polite"><p>{copy.loadError}</p><Button className="mt-3" variant="secondary" disabled={busy} onClick={refresh}>{copy.refresh}</Button></Notice> : null}
-    {project || discoveryRecovery ? <WebsiteSalesDiscoveryPanel key={workspaceId + ":" + actorId + ":" + projectId}
-      workspaceId={workspaceId} actorId={actorId} projectId={projectId} language={language} canWrite={Boolean(project?.canWrite)} blocked={discoveryBlocked}
+    {project || discoveryRecovery || discoveryResult?.identity.projectId === projectId ? <WebsiteSalesDiscoveryPanel key={workspaceId + ":" + actorId + ":" + projectId}
+      workspaceId={workspaceId} actorId={actorId} projectId={projectId} language={language} canWrite={Boolean(project?.canWrite)} blocked={discoveryBlocked || !project}
       onRegistered={receipt => { dirty.current = false; setDiscoveryResult(receipt); setProjectId(receipt.identity.projectId); setCompanyId(receipt.identity.companyId); setLocationId(receipt.identity.locationId); setShowResearch(false); setNotice("saved"); refresh(); }} /> : null}
     {projectId&&!companyId?<WebsiteSalesDailyPanel key={`${workspaceId}:${projectId}`} workspaceId={workspaceId} projectId={projectId} language={language} blocked={locked} onOpen={selected=>{if(locked)return;generation.current++;setCompanyId(selected.companyId);setLocationId(selected.locationId);setShowResearch(false);setNotice(null);}}/>:null}
     <div className="grid items-start gap-5 xl:grid-cols-[minmax(250px,320px)_minmax(0,1fr)]">
