@@ -68,11 +68,17 @@ test("Package 4 unchanged 091–096 → 100–106 combined migration acceptance"
     bootstrap = new LocalSalesPool({ ...connection, user: "qa_schema_bootstrap" });
     runtime = new LocalSalesPool({ ...connection, user: "novalure_app" });
     const baseline = await applySalesSchema({ ...cluster, admin: bootstrap, pool: runtime, role: "novalure_app" }, { maxMigrationNumber: 90 });
-    assert.ok(baseline.every((file: string) => Number(path.basename(file).slice(0, 3)) <= 90));
+    // The shared fixture also applies this exact additive auth-query dependency.
+    // It is not a numeric/historical Package4 migration or ledger entry.
+    const authStage = "staged/website_sales_service_identity_schema.sql";
+    assert.equal(baseline.filter((file: string) => file === authStage).length, 1);
+    const historicalBaseline = baseline.filter((file: string) => file !== authStage);
+    assert.ok(historicalBaseline.every((file: string) => Number(path.basename(file).slice(0, 3)) <= 90));
     await bootstrap.query("reassign owned by qa_schema_bootstrap to neondb_owner");
     await cluster.admin.query("alter role novalure_app noinherit");
     await cluster.admin.query("grant novalure_tenant_app to novalure_app with inherit true,set false,admin false");
-    evidence.baseline = { maxMigrationNumber: 90, appliedFiles: baseline.length, preview097Through099Excluded: true };
+    evidence.baseline = { maxMigrationNumber: 90, appliedFiles: historicalBaseline.length, preview097Through099Excluded: true };
+    evidence.authCompatibility = { stage: authStage, numericLedgerEntry: false };
     evidence.serverVersion = (await owner.query("show server_version")).rows[0].server_version;
 
     const sourceMigrations = await Promise.all(files.map(async file => {

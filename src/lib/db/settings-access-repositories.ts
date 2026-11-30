@@ -307,7 +307,7 @@ export async function changeOwnWorkspacePassword(input: {
       where wu.id = $1
         and wu.workspace_id = $2
         and wu.status = 'active'
-        and identity.credential_state = 'active'
+        and identity.credential_state = 'active' and identity.identity_purpose = 'human'
       limit 1
     `,
     [input.session.userId, input.session.workspaceId],
@@ -331,7 +331,7 @@ export async function changeOwnWorkspacePassword(input: {
             password_changed_at = now(),
             updated_at = now()
         where identity.id = $1
-          and identity.credential_state = 'active'
+          and identity.credential_state = 'active' and identity.identity_purpose = 'human'
         returning identity.id
       ), password_mirrored as (
         update workspace_users wu

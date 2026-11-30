@@ -137,7 +137,7 @@ async function findResetIdentity(email: string) {
       select identity.id, identity.display_email as "displayEmail"
       from auth_identities identity
       where identity.normalized_email = $1
-        and identity.credential_state <> 'disabled'
+        and identity.credential_state <> 'disabled' and identity.identity_purpose = 'human'
         and exists (
           select 1
           from workspace_users wu
@@ -213,7 +213,7 @@ export async function createMembershipPasswordResetLink(input: {
       where wu.id = $1
         and wu.workspace_id = $2
         and wu.status in ('active', 'invited')
-        and identity.credential_state <> 'disabled'
+        and identity.credential_state <> 'disabled' and identity.identity_purpose = 'human'
       limit 1
     `,
     [input.workspaceUserId, input.workspaceId],
@@ -313,7 +313,7 @@ export async function exchangePasswordResetToken(token: string, request: Request
         from auth_identities identity
         where token.token_hash = $1
           and token.auth_identity_id = identity.id
-          and identity.credential_state <> 'disabled'
+          and identity.credential_state <> 'disabled' and identity.identity_purpose = 'human'
           and token.exchanged_at is null
           and token.used_at is null
           and token.expires_at > now()
@@ -404,7 +404,7 @@ export async function hasValidPasswordResetExchange(headers: Pick<Headers, "get"
         where exchange.exchange_hash = $1
           and exchange.used_at is null
           and exchange.expires_at > now()
-          and identity.credential_state <> 'disabled'
+          and identity.credential_state <> 'disabled' and identity.identity_purpose = 'human'
         limit 1
       `,
       [hashOpaqueToken(value)],
@@ -444,7 +444,7 @@ export async function confirmPasswordReset(input: {
             and exchange.auth_identity_id = identity.id
             and exchange.used_at is null
             and exchange.expires_at > now()
-            and identity.credential_state <> 'disabled'
+            and identity.credential_state <> 'disabled' and identity.identity_purpose = 'human'
           returning
             exchange.id,
             exchange.reset_token_id,

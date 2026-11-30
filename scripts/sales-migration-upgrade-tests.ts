@@ -100,8 +100,14 @@ test("080–083 realistic local upgrade, legacy gates, re-run rollback and selec
   const evidence: Record<string, unknown> = { syntheticOnly: true, productionAccess: 0, databaseFakes: 0, migrationFiles: files, migrationHashFormat: "SHA256 of UTF-8 SQL with CRLF normalized to LF (db-migrate.mjs)", limitations: ["Historical 001 vector substitution and 062 manual media-cutover exclusion from local-sales-db.mjs remain.", "No production schema, role, grants or data were inspected.", "Native restore uses a second database in the same isolated cluster; global roles already exist. No cross-cluster role/bootstrap, point-in-time recovery or production DR is claimed."] };
   try {
     const applied = await applySalesSchema(db, { includeSales: false });
-    assert.ok(applied.every((name: string) => Number(name.slice(0, 3)) < 80));
-    evidence.baselineFiles = applied.length;
+    // The shared fixture reports its exact additive auth-query dependency too;
+    // preserve the pre080 boundary for every historical numeric migration.
+    const authStage = "staged/website_sales_service_identity_schema.sql";
+    assert.equal(applied.filter((name: string) => name === authStage).length, 1);
+    const historicalBaseline = applied.filter((name: string) => name !== authStage);
+    assert.ok(historicalBaseline.every((name: string) => Number(name.slice(0, 3)) < 80));
+    evidence.baselineFiles = historicalBaseline.length;
+    evidence.authCompatibility = { stage: authStage, numericLedgerEntry: false };
     await seed(db.admin);
     const before = await businessSnapshot(db.admin);
 
