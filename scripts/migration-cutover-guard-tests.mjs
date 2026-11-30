@@ -17,6 +17,7 @@ import {
   createMigrationPlanToken,
   createMigrationPlan,
   migrationExecutionProfile,
+  isManualCutoverVersion,
   numberCollisions,
   reviewedNumber108Coexistence,
   resolveMigrationLedgerState,
@@ -736,6 +737,41 @@ test("legacy-breaking release contracts are isolated from automatic expand migra
   assert.match(providerCutover, /create trigger google_notification_job_target_guard/);
   assert.match(providerCutover, /create trigger teams_notification_job_target_guard/);
   assert.match(providerCutover, /leads_qualifying_requires_assignee_check[\s\S]*not valid/i);
+});
+
+test("Website Sales schema requires explicit cutovers and the checksummed 202 predecessor", () => {
+  const versions = ['202_website_sales_ireland', '203_website_sales_machine', '204_website_sales_studio'];
+  const migrations = versions.map(version => migration(version, 'sha-' + version, { manualCutover: isManualCutoverVersion(version) }));
+  const baseline = [ledgerRow('041_schema_ledger_baseline', 'baseline')];
+  assert.ok(migrations.every(item => item.manualCutover));
+  assert.deepEqual(createMigrationPlan({ ledgerRows: baseline, migrations, only: '' }), []);
+  for (const item of migrations) {
+    assert.throws(() => createMigrationPlan({ ledgerRows: baseline, migrations, only: item.version }), /Refusing manual cutover/);
+  }
+  assert.deepEqual(createMigrationPlan({ allowManualCutover: true, ledgerRows: baseline, migrations, only: versions[0] }), [migrations[0]]);
+  for (const item of migrations.slice(1)) {
+    assert.throws(() => createMigrationPlan({ allowManualCutover: true, ledgerRows: baseline, migrations, only: item.version }), /required predecessor 202_website_sales_ireland/);
+    const ledgerRows = [...baseline, ledgerRow(versions[0], migrations[0].checksum)];
+    assert.deepEqual(createMigrationPlan({ allowManualCutover: true, ledgerRows, migrations, only: item.version }), [item]);
+  }
+});
+
+test("Website Sales family cutovers cannot run automatically or bypass their checksummed predecessor chain", () => {
+  const versions = ['202_website_sales_ireland', '203_website_sales_machine', '204_website_sales_studio',
+    '205_website_sales_lifecycle', '206_website_sales_operations', '207_website_sales_conversations',
+    '208_website_sales_enablement', '209_website_sales_commerce', '210_website_sales_advisory'];
+  const migrations = versions.map(version => migration(version, 'sha-' + version, { manualCutover: isManualCutoverVersion(version) }));
+  const baseline = [ledgerRow('041_schema_ledger_baseline', 'baseline')];
+  assert.deepEqual(createMigrationPlan({ ledgerRows: baseline, migrations, only: '' }), []);
+  for (let index = 3; index < migrations.length; index++) {
+    const item = migrations[index];
+    const predecessors = migrations.slice(0, index).map(row => ledgerRow(row.version, row.checksum));
+    assert.throws(() => createMigrationPlan({ ledgerRows: [...baseline, ...predecessors], migrations, only: item.version }), /Refusing manual cutover/);
+    assert.throws(() => createMigrationPlan({ allowManualCutover: true, ledgerRows: baseline, migrations, only: item.version }), /required predecessor/);
+    const corrupt = predecessors.map((row, position) => position === predecessors.length - 1 ? { ...row, checksum: 'wrong-checksum' } : row);
+    assert.throws(() => createMigrationPlan({ allowManualCutover: true, ledgerRows: [...baseline, ...corrupt], migrations, only: item.version }), /checksum/i);
+    assert.deepEqual(createMigrationPlan({ allowManualCutover: true, ledgerRows: [...baseline, ...predecessors], migrations, only: item.version }), [item]);
+  }
 });
 
 test("Studio Production selects only explicit 100 on 096; default plans cannot activate Preview or calendar migrations", () => {

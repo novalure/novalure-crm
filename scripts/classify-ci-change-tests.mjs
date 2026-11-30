@@ -115,10 +115,21 @@ test("workflow retains required job names, trusted-base adoption and manual QA c
   assert.match(quality, /LOW\|HIGH\) ;;/u);
   assert.match(quality, /SCOPED\) \[\[ "\$EXPOSE_PHOTO_SELECTION" == true \|\| "\$PROPERTY_PRESENTATION" == true \]\]/u);
   assert.match(quality, /Unrecognized coverage selection/u);
-  for (const name of ["Install dependencies from lockfile", "Lint without warnings", "Typecheck", "Production build"]) {
+  for (const name of ["Install dependencies from lockfile", "Verify toolchain", "Lint without warnings", "Typecheck", "Production build"]) {
     assert.ok(quality.includes(`      - name: ${name}\n        if: steps.scope.outputs.profile != 'LOW'\n`), name);
   }
-  for (const name of ["Unit and component smoke tests", "Sales schema upgrade, rollback and native restore", "Integrated Design C and Knowledge customer acceptance on isolated PostgreSQL"]) {
+  for (const name of [
+    "Unit and component smoke tests",
+    "Install local QA browser",
+    "Sales schema upgrade, rollback and native restore",
+    "Registered department, subagent and receiver-bound CRM access",
+    "Website Sales workflow, Studio, discovery and lifecycle boundaries",
+    "Guarded Sales contracts, delivery and actual-source projections",
+    "Sales advisory identity, private jobs, credit ledger and recovery",
+    "Canonical demo video, captions and media duration",
+    "Optimized Website Sales workbench and BuyerRoom isolation",
+    "Integrated Design C and Knowledge customer acceptance on isolated PostgreSQL",
+  ]) {
     assert.ok(quality.includes(`      - name: ${name}\n        if: steps.scope.outputs.profile == 'HIGH'\n`), name);
   }
   for (const [name, output, script] of [

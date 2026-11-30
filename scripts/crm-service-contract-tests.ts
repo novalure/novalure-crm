@@ -16,6 +16,7 @@ type Handler=(request:Request,context:{params:Promise<Record<string,string>>})=>
 const routes=new Map<string,Record<string,Handler>>();
 const mailboxCallbackPath = /^\/api\/crm\/mailbox\/oauth\/([^/]+)\/callback$/;
 const mailboxCallbackProviders = ["microsoft", "google"] as const;
+const privateStudioQaRendererPath = /^\/api\/crm\/website-sales\/studio\/qa-render\/[a-f0-9-]{36}\/(?:assets\/[^/]+|[^/]+)$/i;
 let db:Awaited<ReturnType<typeof startLocalSalesDb>>,server:Server,baseUrl:string;
 const w=randomUUID(),actor=randomUUID(),project=randomUUID(),hidden=randomUUID(),foreignW=randomUUID(),foreignProject=randomUUID(),foreignActor=randomUUID();
 const contact=randomUUID(),hiddenContact=randomUUID(),privateContact=randomUUID(),unknownContact=randomUUID(),task=randomUUID(),principalId=randomUUID();
@@ -194,6 +195,15 @@ test("HTTP: every legacy CRM method rejects service bearer plus forged owner hea
     assert.equal(`${denied.pathname}${denied.search}${denied.hash}`,"/?mailbox=authorization_required#communication");
    } else if (provider) {
     assert.equal(result.status,404,`${method} ${pathname} must reject unsupported providers`);
+    assert.equal(result.headers.get("location"),null);
+   } else if (method === "GET" && privateStudioQaRendererPath.test(pathname)) {
+    // These real handlers authenticate first, then deliberately hide denial as
+    // the same private, opaque response as an unavailable artifact.
+    assert.equal(result.status,404,`${method} ${pathname} must conceal the private preview`);
+    assert.equal(await result.text(),"Preview unavailable");
+    assert.match(result.headers.get("cache-control") ?? "",/private.*no-store/);
+    assert.equal(result.headers.get("referrer-policy"),"no-referrer");
+    assert.match(result.headers.get("x-robots-tag") ?? "",/noindex/);
     assert.equal(result.headers.get("location"),null);
    } else {
     assert.ok([401,403].includes(result.status),`${method} ${pathname} status=${result.status}`);
