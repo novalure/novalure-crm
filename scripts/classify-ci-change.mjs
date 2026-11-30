@@ -8,11 +8,16 @@ import { fileURLToPath } from "node:url";
 const protectedDocs = /^(?:docs\/(?:governance|security|testing|qa|audit|go-live|runbooks|masterplan|architecture|legal)\/|(?:AGENTS|CLAUDE)\.md$)/i;
 const sensitiveName = /(?:^|[/._-])(?:policy|governance|security|auth|authorization|tenant|rls|migration|credential|secret|permission|approval|production|release|rollback|recovery|backup|runbook|masterplan|acceptance|evidence|test|qa|audit|handoff|contract|activation)(?:[/._-]|$)/i;
 const visualFixtureCss = "src/app/visual-qa/crm/visual-qa.module.css";
+const scopedPaths = new Map([
+  ["src/lib/property-expose-photo-selection.ts", "expose_photo_selection"],
+  ["src/lib/property-presentation.ts", "property_presentation"],
+]);
 
 export function classifyCiChange(changes, readBlob) {
   if (!Array.isArray(changes) || changes.length === 0) {
     return { profile: "HIGH", reason: "NO_PROVEN_CHANGE_SCOPE" };
   }
+  const scopedChecks = new Set();
   for (const change of changes) {
     const path = change?.path;
     if (typeof path !== "string" || !path || /[\\\r\n\0]/u.test(path)
@@ -32,14 +37,23 @@ export function classifyCiChange(changes, readBlob) {
       }
       continue;
     }
+    // These client-side leaves choose existing image IDs or render labels.
+    // Callers, shared contracts, authorization and publication stay HIGH.
+    const check = scopedPaths.get(path);
+    if (change.status === "M" && check) {
+      scopedChecks.add(check);
+      continue;
+    }
     if (protectedDocs.test(path) || sensitiveName.test(path)) {
       return { profile: "HIGH", reason: "PROTECTED_OR_OPERATIONAL_CHANGE" };
     }
     if (/^(?:README|CHANGELOG|CONTRIBUTING)\.md$/iu.test(path)
       || /^docs\/[A-Za-z0-9_./-]+\.md$/u.test(path)) continue;
-    // No ordinary functional module currently has a proven bounded acceptance
-    // mapping here. Unknown/shared source, dependencies, CI and SQL remain HIGH.
+    // Unknown/shared source, dependencies, CI and SQL remain HIGH.
     return { profile: "HIGH", reason: "NO_BOUNDED_FUNCTIONAL_ACCEPTANCE_MAPPING" };
+  }
+  if (scopedChecks.size > 0) {
+    return { profile: "SCOPED", reason: "BOUNDED_PRESENTATION_CHANGE", checks: [...scopedChecks].sort() };
   }
   return { profile: "LOW", reason: "DOCUMENTATION_OR_ISOLATED_VISUAL_FIXTURE_ONLY" };
 }
@@ -66,6 +80,9 @@ export function classifyGitChange(base, head, cwd = process.cwd()) {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const result = classifyGitChange(process.env.CI_SCOPE_BASE, process.env.CI_SCOPE_HEAD);
-  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `profile=${result.profile}\n`);
+  if (process.env.GITHUB_OUTPUT) {
+    const checkOutputs = (result.checks ?? []).map(check => `${check}=true\n`).join("");
+    appendFileSync(process.env.GITHUB_OUTPUT, `profile=${result.profile}\n${checkOutputs}`);
+  }
   console.log(JSON.stringify({ ...result, trustedAppAttestation: "SEPARATE_AND_STILL_REQUIRED" }));
 }

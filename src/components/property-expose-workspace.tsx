@@ -5,10 +5,11 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { SellerListing } from "@/lib/crm-types";
 import type { PropertyDraftStore } from "@/lib/property-draft-store";
 import {
-  PROPERTY_EXPOSE_MAX_FLOORPLANS, PROPERTY_EXPOSE_MAX_IMAGES, PROPERTY_EXPOSE_MAX_PDF_BYTES, selectPropertyExposePhotos,
+  PROPERTY_EXPOSE_MAX_FLOORPLANS, PROPERTY_EXPOSE_MAX_IMAGES, PROPERTY_EXPOSE_MAX_PDF_BYTES,
   type PropertyExposeMediaChoice, type PropertyExposeOptions, type PropertyExposeResponse,
   type PropertyExposeSource, type PropertyExposeState, type PropertyExposeVersion,
 } from "@/lib/property-expose";
+import { selectPropertyExposePhotos } from "@/lib/property-expose-photo-selection";
 import { csrfFetch } from "@/lib/security/csrf-client";
 
 const buttonClass = "inline-flex min-h-11 items-center justify-center rounded-md border border-stone-300 bg-white px-3 py-2 text-sm font-semibold text-stone-900 hover:bg-stone-50 disabled:cursor-not-allowed disabled:opacity-50";

@@ -1,5 +1,15 @@
 # Risikobasierte Tests und begrenzte Freigaben
 
+## Standard für CRM-Liveschaltungen ab 29. November 2026
+
+1. Prüfe die Änderung und ihre direkt betroffenen Funktionen einmal. Ein vorhandener gezielter CI-Test kann zugleich die Funktionsabnahme liefern. Gültige Nachweise für unveränderte Abhängigkeiten gelten weiter. Begründe zusätzliche Prüfschritte mit einer konkreten Auswirkung oder einer technisch erforderlichen Freigabebedingung.
+2. Bei grünen Pflichtchecks für die konkrete Revision und erfüllten Produktionsbedingungen folgen regulärer Merge und Deployment im bestehenden Freigaberahmen. Dafür ist keine erneute Freigabe von Franz nötig. Ein kurzer Nachweis am tatsächlichen Live-Ziel reicht bei einer begrenzten Runtime-Änderung, soweit er das Ergebnis belegt. Führe Revision, Ziel und Ergebnis im vorhandenen PR oder Release-Eintrag.
+3. Beziehe bei geänderten Mandanten-, Berechtigungs-, Daten-, Provider- oder gemeinsamen Runtime-Grenzen die betroffenen Schutzfunktionen und Fehlerfälle ein. Unbekannte Auswirkungen behalten die bestehende breitere CI-Abdeckung. Verbindliche Checks, Trusted-App-Attestierung, Branchschutz und gesonderte Entscheidungen für irreversible oder geschäftliche Wirkungen gelten weiterhin.
+
+Bei einer Änderung an der lokalen Exposé-Fotoauswahl prüft GitHub-CI Auswahl, Reihenfolge und Bildgrenze. Bei einer Änderung an Beschriftungen der Immobilien-Mediengalerie prüft sie die Beschriftungen. Änderungen an Publikation, Medienzugriff, Datenbank oder dem gemeinsamen Exposé-Vertrag durchlaufen die dafür erforderliche breitere Prüfung. Die gezielte CI basiert auf der geschützten Basisrevision. Neue Zuordnungen gelten technisch nach erfolgreicher Prüfung und regulärem Merge.
+
+## Eigentümernachtrag vom 28. November 2026
+
 Verbindlicher Eigentümernachtrag vom **28. November 2026** für **Evelyn und Novalure CRM**, laufende Chats und künftige Entwicklungen. Franz hat die Empfehlungen aus dem Chat „Prüfe Freigabe-Testregeln“ ausdrücklich zur Umsetzung freigegeben. Dieser Nachtrag konkretisiert die Regeln vom 2. und 27. November und ersetzt widersprechende pauschale Entwicklungs- und Abnahmevorgaben. Er erweitert keine Geschäfts-, Kosten- oder Zugriffsrechte.
 
 1. **Änderung und Risiko bestimmen.** Verwende den konkreten Auftrag, betroffene Abhängigkeiten und vorhandene Nachweise. Dokumentation oder reine Darstellung benötigt eine passende Sicht-, Format- oder Buildprüfung, keine neue Testserie. Eine begrenzte Funktionsänderung benötigt betroffene Prüfungen und eine sinnvolle Funktionsabnahme; ein vorhandener Test darf beides abdecken. Authentifizierung, Berechtigungen, Mandanten/RLS, Migrationen, destruktive Datenänderungen, gemeinsame Runtime, Governance und CI-Durchsetzung benötigen die vollständige **anwendbare** Regression, relevante Negativ-/Fehlerfälle und einen unabhängigen Review. Unklarer tatsächlicher Einfluss wird untersucht und bei verbleibendem erheblichem Risiko höher eingestuft. Der Umstand, dass das Produkt private Daten verarbeitet, macht nicht jede Änderung hochriskant.
