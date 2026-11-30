@@ -20,6 +20,10 @@ These additions do not register workloads, enlarge existing grants, attest a cus
 
 Existing family component fixtures and real companion clients are reused. New shared command/offer, delivery-webhook, navigation/header and cutover integration requires its affected regression and final source checks. No local full typecheck is claimed from the old generated route cache; the required clean CI checkout supplies the final Typegen/Typecheck/Build result. A blocked local `.next/types` deletion was not repeated through another channel.
 
+The mounted Workbench and BuyerRoom use `npm run qa:website-sales:ui` after that same checkout's optimized production build. It starts one disposable loopback server and runs the existing Workbench cases followed by the Advisory harness's `--semantics-only` cases, including anonymous/account access and revocation. Ordinary password, MFA, CSRF, project and role checks remain active; no live provider or model is configured. The server compares its actual `/api/version` build revision with the checkout, and the curated results retain that binding.
+
+This browser fixture reports `design-c-selected-originals-sales`: selected unchanged navigation/authentication predecessors plus checksummed 202–210. It verifies the installed ledger and a NOSUPERUSER/NOBYPASSRLS runtime before seeding its own synthetic records in the original internal workspace. It is not the historical full-application adapter, the standalone Settings/Task V2 schema, or a production upgrade/rollback result. Private fixture credentials, MFA cache and context are excluded from uploaded result files. Adding the path does not itself constitute a browser PASS.
+
 ## Reproducible local checks
 
 `npm run test:website-sales-core` runs the bounded workflow, Discovery, machine, Studio and HTTP security suites against the existing disposable local PostgreSQL fixture. The fixture deliberately omits historical production-only cutovers; it is not a production upgrade or rollback proof.

@@ -3,10 +3,11 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { LocalSalesPool } from './local-sales-db.mjs';
+import { assertWebsiteSalesBrowserDatabase } from './website-sales-workbench-browser-fixture.mjs';
 
 /** Exact additive schema in an owned loopback fixture; normal login/MFA and provider closure remain intact. */
 export async function seedWebsiteSalesAdvisoryBrowser(db, account) {
-  assert.equal(db.fixtureMode, 'design-c-current-application-originals');
+  await assertWebsiteSalesBrowserDatabase(db);
   assert.equal(db.database, 'neondb');
   assert(/^sales_qa_[a-f0-9]+$/.test(db.role));
   assert(path.resolve(db.directory).startsWith(path.resolve('.npm-cache/qa') + path.sep));

@@ -5,9 +5,10 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { hashPassword } from "../../src/lib/auth/passwords.ts";
 import { LocalSalesPool } from "./local-sales-db.mjs";
+import { assertWebsiteSalesBrowserDatabase } from "./website-sales-workbench-browser-fixture.mjs";
 /** Disposable loopback fixture only. No auth session, MFA state, live recipient or provider is seeded. */
 export async function seedWebsiteSalesStudioBrowser(db,account,{lifecycle=false,operations=false}={}){
- assert.equal(db.fixtureMode,"design-c-current-application-originals");assert.equal(db.database,"neondb");assert(/^sales_qa_[a-f0-9]+$/.test(db.role));assert(path.resolve(db.directory).startsWith(path.resolve(".npm-cache/qa")+path.sep));
+ await assertWebsiteSalesBrowserDatabase(db);assert.equal(db.database,"neondb");assert(/^sales_qa_[a-f0-9]+$/.test(db.role));assert(path.resolve(db.directory).startsWith(path.resolve(".npm-cache/qa")+path.sep));
  const extension=JSON.parse(await readFile("config/crm-candidate-fresh-website-sales-extension.json","utf8"));
  const includeLifecycle=lifecycle||operations;
  if(operations)assert(["WEBSITE_SALES_COMMERCE_209","WEBSITE_SALES_ADVISORY_210"].includes(extension.id),"Operations browser fixture requires its complete reviewed schema extension");

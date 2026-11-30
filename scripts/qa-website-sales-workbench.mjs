@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHmac, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -14,7 +14,14 @@ assert(fixture.syntheticOnly && fixture.websiteSales?.syntheticOnly);
 assert(base.hostname === "127.0.0.1" && fixture.database.host === "127.0.0.1");
 assert(/^sales_qa_[a-f0-9]+$/.test(fixture.database.user));
 assert.equal(fixture.database.database, "neondb");
-assert.equal(fixture.fixtureMode, "design-c-current-application-originals");
+assert.equal(fixture.fixtureMode, "design-c-selected-originals-sales");
+assert.equal(fixture.schemaBinding?.format, "selected-originals-website-sales-v1");
+assert.equal(fixture.schemaBinding.fullApplicationSchema, false);
+const { sha256: schemaSha256, ...schema } = fixture.schemaBinding;
+assert.equal(createHash("sha256").update(JSON.stringify(schema)).digest("hex"), schemaSha256);
+assert(/^[a-f0-9]{40}$/.test(fixture.sourceRevision));
+assert.equal(fixture.buildGitSha, fixture.sourceRevision);
+assert.deepEqual(schema.forward, JSON.parse(await readFile("config/crm-candidate-fresh-website-sales-extension.json", "utf8")).forward);
 const output = path.resolve(".npm-cache/qa/website-sales-workbench");
 await mkdir(output, { recursive: true });
 const expect = baseExpect.configure({ timeout: 15000 });
@@ -82,12 +89,12 @@ async function login() {
   await expect(page.locator("#login-mfa-code")).toBeVisible();
   assert.equal((await api("/api/crm/core")).status, 401, "Password alone must not authorize this internal account");
   let secret;
-  const authFile = path.join(output, "synthetic-auth-context.json");
+  const authFile = path.resolve(".npm-cache/qa/sales-browser-auth", `${fixture.authIdentityId}.json`);
   if (await key.isVisible()) {
     secret = (await key.innerText()).trim();
     // Private ignored fixture credentials, never printed or used outside this
     // owned loopback identity. A rerun still performs ordinary password + TOTP.
-    await writeFile(authFile, JSON.stringify({ syntheticOnly: true, authIdentityId: fixture.authIdentityId, secret }));
+    await writeFile(authFile, JSON.stringify({ syntheticOnly: true, authIdentityId: fixture.authIdentityId, secret }), { mode: 0o600 });
     await page.locator("input[name=recoveryCodesSaved]").check();
   } else {
     const cached = JSON.parse(await readFile(authFile, "utf8"));
@@ -333,6 +340,6 @@ try {
   await page.screenshot({ path: path.join(output, "failure.png"), fullPage: true }).catch(() => undefined);
   throw error;
 } finally {
-  await writeFile(path.join(output, "result.json"), JSON.stringify({ syntheticOnly: true, productionAccess: 0, realPasswordAndMfa: results.some(row => row.name.startsWith("ordinary password")), results, pageErrors, consoleErrors, unexpectedNetwork, accessibility, performance, completed: results.length, authentication: "ordinary-login-ui", server: "optimized-next-build", browserExternalRequests: unexpectedNetwork.length }, null, 2));
+  await writeFile(path.join(output, "result.json"), JSON.stringify({ syntheticOnly: true, productionAccess: 0, fixtureMode: fixture.fixtureMode, sourceRevision: fixture.sourceRevision, buildGitSha: fixture.buildGitSha, schemaBinding: fixture.schemaBinding, realPasswordAndMfa: results.some(row => row.name.startsWith("ordinary password")), results, pageErrors, consoleErrors, unexpectedNetwork, accessibility, performance, completed: results.length, authentication: "ordinary-login-ui", server: "optimized-next-build", browserExternalRequests: unexpectedNetwork.length }, null, 2));
   await context.close(); await browser.close(); await admin.end();
 }

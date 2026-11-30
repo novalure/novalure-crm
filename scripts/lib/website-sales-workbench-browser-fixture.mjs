@@ -1,12 +1,51 @@
 import assert from "node:assert/strict";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { LocalSalesPool } from "./local-sales-db.mjs";
+import { hashPassword } from "../../src/lib/auth/passwords.ts";
+import { STUDIO_WORKSPACE_ID } from "../../src/lib/studio-navigation.ts";
 
-/** Additive Sales fixture; the historical application migration manifest stays intact. */
+/** Exact selected-originals profile, not the historical full application adapter. */
+export async function assertWebsiteSalesBrowserDatabase(db) {
+  assert.equal(db.fixtureMode, "design-c-selected-originals-sales");
+  assert.equal(db.database, "neondb");
+  assert(path.resolve(db.directory).startsWith(path.resolve(".npm-cache/qa") + path.sep));
+  assert(/^sales_qa_[a-f0-9]+$/.test(db.role));
+  assert.equal(db.salesBrowserSchema?.format, "selected-originals-website-sales-v1");
+  assert.equal(db.salesBrowserSchema.fullApplicationSchema, false);
+  const extension = JSON.parse(await readFile("config/crm-candidate-fresh-website-sales-extension.json", "utf8"));
+  assert.equal(extension.id, "WEBSITE_SALES_ADVISORY_210");
+  assert.deepEqual(db.salesBrowserSchema.forward, extension.forward);
+  const mailboxFile = "170_crm_personal_mailbox.sql";
+  const mailboxChecksum = createHash("sha256").update((await readFile(`migrations/${mailboxFile}`, "utf8")).replace(/\r\n/g, "\n")).digest("hex");
+  const mailbox = (await db.admin.query("select checksum from novalure_schema_migrations where version=$1", [mailboxFile.slice(0, -4)])).rows[0];
+  assert.equal(mailbox?.checksum, mailboxChecksum, "Original personal-mailbox prerequisite must be installed without an active mailbox");
+  for (const entry of extension.forward) {
+    const sql = await readFile(entry.path, "utf8");
+    assert.equal(createHash("sha256").update(sql.replace(/\r\n/g, "\n")).digest("hex"), entry.sha256);
+    const recorded = (await db.admin.query("select checksum from novalure_schema_migrations where version=$1", [path.basename(entry.path, ".sql")])).rows[0];
+    assert.equal(recorded?.checksum, entry.sha256, `Installed selected original required: ${entry.path}`);
+  }
+  const runtime = (await db.pool.query("select current_database() as database,current_user as actor,rolsuper,rolbypassrls from pg_roles where rolname=current_user")).rows[0];
+  assert.deepEqual(runtime, { database: "neondb", actor: db.role, rolsuper: false, rolbypassrls: false });
+}
+
+/** New membership in the original canonical internal workspace, only in this disposable DB. */
+export async function seedWebsiteSalesBrowserAccount(db) {
+  await assertWebsiteSalesBrowserDatabase(db);
+  const workspace = (await db.admin.query("select id,operating_model from workspaces where id=$1", [STUDIO_WORKSPACE_ID])).rows[0];
+  assert.deepEqual(workspace, { id: STUDIO_WORKSPACE_ID, operating_model: "novalure_internal" });
+  const userId = randomUUID(), email = `synthetic-sales-${userId.replaceAll("-", "")}@example.invalid`, password = randomBytes(32).toString("base64url");
+  const identity = (await db.admin.query("insert into workspace_users(id,workspace_id,name,email,role,product_role,status,onboarding_completed_at) values($1,$2,'SYNTHETIC Website Sales owner',$3,'owner','novalureAdmin','active',now()) returning auth_identity_id", [userId, STUDIO_WORKSPACE_ID, email])).rows[0];
+  await db.admin.query("update auth_identities set credential_state='active',password_hash=$2 where id=$1", [identity.auth_identity_id, await hashPassword(password)]);
+  // No workspace/setup override, runtime GRANT, session, MFA or provider is seeded.
+  return { workspaceId: STUDIO_WORKSPACE_ID, userId, authIdentityId: identity.auth_identity_id, email, password };
+}
+
+/** Additive own records; schema comes from the exact selected-originals profile. */
 export async function seedWebsiteSalesWorkbenchBrowser(db, account) {
-  assert.equal(db.fixtureMode, "design-c-current-application-originals");
+  await assertWebsiteSalesBrowserDatabase(db);
   assert.equal(db.database, "neondb");
   assert(path.resolve(db.directory).startsWith(path.resolve(".npm-cache/qa") + path.sep));
   assert(/^sales_qa_[a-f0-9]+$/.test(db.role));
