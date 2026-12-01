@@ -27,7 +27,7 @@ const edges = async (c: PoolClient, role: string) => (await c.query("select role
 
 /** Only this existing disposable loopback fixture is accepted. This is neither
  * a production installer nor a production114/123/Core/Task/Settings attestation. */
-export async function startServiceActorProfileFixture() {
+export async function startServiceActorProfileFixture(options: Readonly<{ serviceProjectWrite?: boolean }> = {}) {
   for (const key of ["VERCEL", "VERCEL_ENV", "VERCEL_URL"]) assert.equal(process.env[key], undefined, "Synthetic loopback test only");
   const db = await startDesignCIntegrationDatabase({ accountLanguagePreference: true, bookingSetup: true, currentBrowser: true, websiteSalesBrowser: true });
   const owner = new LocalSalesPool({ host: "127.0.0.1", port: db.port, database: "neondb", user: "neondb_owner", max: 4 });
@@ -118,6 +118,15 @@ export async function startServiceActorProfileFixture() {
       await install.query(await sql("website_sales_service_identity_lock"));
       await install.query(await sql("website_sales_workload_replacement")); await install.query("reset role");
       await install.query(await sql("website_sales_service_identity_finalize"));
+      if (options.serviceProjectWrite) {
+        // Same isolated fixture and same original finite leases. These are the
+        // exact proposed stages, not fixture-only grants or copied definitions.
+        await install.query(await sql("website_sales_service_project_write_prepare"));
+        await install.query(`set local role ${META}`);
+        await install.query(await sql("website_sales_service_project_write_metadata")); await install.query("reset role");
+        await install.query(`set local role ${PURPOSE}`);
+        await install.query(await sql("website_sales_service_project_write_runtime")); await install.query("reset role");
+      }
       for (const role of [META, PURPOSE]) {
         await install.query(`revoke create on schema public from ${role}`);
         await install.query(`revoke ${role} from neondb_owner granted by current_user`);

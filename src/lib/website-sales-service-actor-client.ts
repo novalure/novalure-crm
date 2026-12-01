@@ -38,6 +38,13 @@ function fields(value: ServiceActorFields): ServiceActorFields {
 function storageKey(scope: ServiceActorScope) {
   return "novalure.website-sales-service-actor.pending.v1:" + window.location.origin + ":" + scope.actorId + ":" + scope.workspaceId;
 }
+export function serviceActorProjectWriteStorageKey(scope: ServiceActorScope) {
+  return "novalure.website-sales-service-project-write.pending.v1:" + window.location.origin + ":" + scope.actorId + ":" + scope.workspaceId;
+}
+function noProjectWritePending(scope: ServiceActorScope) {
+  try { if (window.sessionStorage.getItem(serviceActorProjectWriteStorageKey(scope)) !== null) deny("ORIGINAL_ACTION_REQUIRED"); }
+  catch { deny("ORIGINAL_ACTION_REQUIRED"); }
+}
 function load(scope: ServiceActorScope): { envelope: Envelope; request: Original } | null {
   const raw = window.sessionStorage.getItem(storageKey(scope));
   if (raw === null) return null;
@@ -81,7 +88,7 @@ async function json(response: Response) {
   for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
   return record(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)));
 }
-async function requireCurrentOwner(scope: ServiceActorScope, signal: AbortSignal) {
+export async function requireCurrentOwner(scope: ServiceActorScope, signal: AbortSignal) {
   if (!eligibleServiceActorScope(scope)) deny("OWNER_SCOPE_REQUIRED");
   const response = await fetch(new URL("/api/auth/session", window.location.origin), { credentials: "same-origin", cache: "no-store", redirect: "error", signal });
   if (!response.ok) deny("CURRENT_OWNER_REQUIRED");
@@ -119,12 +126,13 @@ async function post(scope: ServiceActorScope, original: Original, body: string, 
 export async function provisionSalesServiceActor(scope: ServiceActorScope, input: ServiceActorFields, signal: AbortSignal): Promise<ServiceActorReceipt> {
   if (!eligibleServiceActorScope(scope)) deny("OWNER_SCOPE_REQUIRED");
   const key = storageKey(scope);
+  noProjectWritePending(scope);
   if (inFlight.has(key) || getServiceActorPending(scope)) deny("ORIGINAL_ACTION_REQUIRED");
   const payload = fields(input); inFlight.add(key);
   let saved = false;
   try {
     const bounded = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
-    await requireCurrentOwner(scope, bounded); bounded.throwIfAborted();
+    await requireCurrentOwner(scope, bounded); bounded.throwIfAborted(); noProjectWritePending(scope);
     const original: Original = { operation: "provision", ...payload, idempotencyKey: crypto.randomUUID(), correlationId: crypto.randomUUID() };
     const envelope: Envelope = { format: "website-sales-service-actor-pending-v1", origin: window.location.origin,
       workspaceId: scope.workspaceId, actorId: scope.actorId, contextProjectId: scope.contextProjectId, body: JSON.stringify(original) };
