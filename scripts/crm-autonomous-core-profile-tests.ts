@@ -8,6 +8,8 @@ import {registerAutonomousCrmAccess,type AutonomousCrmRegistration} from '../src
 import {handleAutonomousCrmModules,autonomousModuleDelegationDomain,autonomousModuleReconciliationDomain} from '../src/lib/crm-autonomous-modules';
 import {handleAutonomousCrmNonexecution,autonomousNonexecutionDomain} from '../src/lib/crm-autonomous-nonexecution';
 import {crmPayloadDigest} from '../src/lib/crm-command';
+import { handleWorkspaceTaskAccess, workspaceTaskAccessContract, workspaceTaskReceiverDomain } from "../src/lib/crm-workspace-task-access";
+import { studioEnquiryProject } from "../src/lib/studio-enquiry-contract";
 import {CRM_MACHINE_WORKSPACE_ID,CRM_MACHINE_ISSUER,CRM_MACHINE_AUDIENCE,CRM_MACHINE_OWNER_ID,CRM_MACHINE_PROJECT_ID,CRM_MACHINE_SUBJECT,type CrmMachineAuthOptions} from '../src/lib/crm-machine-auth';
 import type {TenantPool} from '../src/lib/db/tenant-client';
 import {closeLocalTestPool} from '../src/lib/db/local-test-transport';
@@ -29,6 +31,8 @@ test('Core Task V2 installation preserves original owners, setup capability and 
   for(const name of originalTables)await db.admin.query(`alter table public.${name} owner to neondb_owner`);
   await db.admin.query('alter function public.crm_reject_immutable_mutation() owner to neondb_owner;alter function public.crm_set_sales_classification() owner to neondb_owner');
   await db.admin.query('grant update(operating_model,customer_type,team_structure,active_calendar_provider,setup_state,updated_at) on workspaces to novalure_app');
+  // Existing migration 101 grants this same read ACL in Production.
+  await db.admin.query('grant select on public.workspace_module_settings to novalure_tenant_app');
   owner=new LocalSalesPool({host:'127.0.0.1',port:db.port,user:'neondb_owner',database:'neondb',max:2});
   const c=await owner.connect();
   try{
@@ -99,6 +103,101 @@ test('Core Task V2 installation preserves original owners, setup capability and 
    const now=Math.floor(Date.now()/1000),p=Buffer.from(JSON.stringify({...binding,issuedAt:now,expiresAt:now+60,nonce:randomUUID()})).toString('base64url');
    const response=await handleAutonomousCrmNonexecution(new Request('https://crm.invalid/api/integrations/evelyn/access',{method:'POST',headers:{authorization:`Bearer ${bearer}`,'content-type':'application/json','x-evelyn-close-without-effect':'1','x-evelyn-recovery':`v1.${authority}.${p}.${sign(null,Buffer.from(`${autonomousNonexecutionDomain}.${authority}.${p}`),recovery.privateKey).toString('base64url')}`},body:JSON.stringify(b)}),{pool:db.pool as unknown as TenantPool,machineAuth:auth()});
    const closed=await response.json();assert.equal(response.status,200,JSON.stringify(closed));assert.equal(closed.outcome,'NO_EFFECT');assert.equal((await call(child.grantId,b)).status,409);
+  });
+  await t.test("workspace Task access reuses durable authorization, exact signatures, canonical status and receipts", async () => {
+    const grantId = randomUUID();
+    const stage = await owner!.connect();
+    try {
+      await stage.query(`begin;grant create on schema public to ${meta};grant ${meta} to neondb_owner with admin false,inherit false,set true;set local role ${meta}`);
+      await stage.query(await sql("evelyn_workspace_task_access"));
+      await stage.query(`insert into public.crm_workspace_task_access_grants
+        (id,workload_id,workspace_id,actor_user_id,authority_reference,delegation_public_key)
+        values($1,$2,$3,$4,'SYNTHETIC workspace task authorization',$5)`,
+      [grantId, workload, CRM_MACHINE_WORKSPACE_ID, actor, publicKey]);
+      await stage.query(`reset role;revoke create on schema public from ${meta};revoke ${meta} from neondb_owner granted by current_user;commit`);
+    } catch (error) {
+      await stage.query("rollback");
+      throw error;
+    } finally { stage.release(); }
+    assert.deepEqual(await profile(), before);
+
+    const pins = { receiverDeploymentId: "dpl_SyntheticTaskAccess", receiverRevision: "f".repeat(40) };
+    const env: NodeJS.ProcessEnv = { ...auth().env, NODE_ENV: "production", VERCEL: "1", VERCEL_ENV: "production", VERCEL_TARGET_ENV: "production",
+      VERCEL_PROJECT_ID: studioEnquiryProject, VERCEL_DEPLOYMENT_ID: pins.receiverDeploymentId, VERCEL_GIT_COMMIT_SHA: pins.receiverRevision };
+    const requestBody = (operation: string, patch: Record<string, unknown> = {}, expectedVersion: number | null = null) =>
+      ({ ...body(operation, patch, expectedVersion), contractVersion: workspaceTaskAccessContract });
+    const signRequest = (command: ReturnType<typeof requestBody>, proofPins: typeof pins | null = pins, targetGrant: string = grantId) => {
+      const now = Math.floor(Date.now()/1000);
+      const payload = Buffer.from(JSON.stringify({ issuedAt: now, expiresAt: now+60, nonce: randomUUID(),
+        requestHash: crmPayloadDigest(command), ...proofPins })).toString("base64url");
+      return `v1.${targetGrant}.${payload}.${sign(null, Buffer.from(`${workspaceTaskReceiverDomain}.${targetGrant}.${payload}`), signer.privateKey).toString("base64url")}`;
+    };
+    const invoke = async (command: ReturnType<typeof requestBody>, delegation = signRequest(command)) => {
+      const response = await handleWorkspaceTaskAccess(new Request("https://crm.invalid/api/integrations/evelyn/access", {
+        method: "POST", headers: { authorization: `Bearer ${bearer}`, "content-type": "application/json", "x-evelyn-delegation": delegation },
+        body: JSON.stringify(command),
+      }), { pool: db.pool as unknown as TenantPool, machineAuth: { ...auth(), env } });
+      return { status: response.status, headers: response.headers, result: await response.json() };
+    };
+
+    const baseline = await invoke(requestBody("CountOpenTasks"));
+    assert.equal(baseline.status, 200, JSON.stringify(baseline.result));
+    assert.deepEqual(Object.keys(baseline.result.data), ["openTasks"]);
+    const originalCount = baseline.result.data.openTasks.count;
+    assert.ok(Number.isSafeInteger(originalCount));
+    assert.equal(new Date(baseline.result.data.openTasks.asOf).toISOString(), baseline.result.data.openTasks.asOf);
+    assert.equal(baseline.headers.get("cache-control"), "private, no-store");
+
+    const edit = randomUUID(), unassigned = randomUUID(), exclusion = randomUUID(), foreign = randomUUID(), foreignWorkspace = randomUUID();
+    await db.admin.query("insert into workspaces(id,name,operating_model,customer_type) values($1,'SYNTHETIC Other Workspace','self_service_customer','real_estate_broker')", [foreignWorkspace]);
+    await db.admin.query(`insert into tasks(id,workspace_id,project_id,title,status,metadata) values
+      ($1,$2,$3,'SYNTHETIC edited task','open','{}'),($4,$2,null,'SYNTHETIC projectless task','open','{}'),
+      ($5,$2,$3,'SYNTHETIC ignored task','open','{"websiteSales":{"syntheticTest":true}}'),($6,$7,null,'SYNTHETIC foreign task','open','{}')`,
+    [edit, CRM_MACHINE_WORKSPACE_ID, project, unassigned, exclusion, foreign, foreignWorkspace]);
+    assert.equal((await invoke(requestBody("CountOpenTasks"))).result.data.openTasks.count, originalCount + 2);
+
+    const initial = await invoke(requestBody("ReadTaskStatus", { taskId: edit }));
+    assert.equal(initial.status, 200, JSON.stringify(initial.result));
+    assert.deepEqual(Object.keys(initial.result.data).sort(), ["status","taskId","updatedAt","version"]);
+    assert.equal(initial.result.data.status, "open");
+    const correlated = (await db.admin.query(`select operation,correlation_id,audit_reference
+      from crm_workspace_task_access_events where workspace_id=$1 and correlation_id=any($2::uuid[]) order by operation`,
+    [CRM_MACHINE_WORKSPACE_ID, [baseline.result.correlationId, initial.result.correlationId]])).rows;
+    assert.deepEqual(correlated, [
+      { operation: "CountOpenTasks", correlation_id: baseline.result.correlationId, audit_reference: baseline.result.auditReference },
+      { operation: "ReadTaskStatus", correlation_id: initial.result.correlationId, audit_reference: initial.result.auditReference },
+    ]);
+    const change = requestBody("UpdateTaskStatus", { taskId: edit, status: "done" }, initial.result.data.version);
+    const firstSignature = signRequest(change), updated = await invoke(change, firstSignature);
+    assert.equal(updated.status, 200, JSON.stringify(updated.result));
+    assert.equal(updated.result.data.status, "done");
+    assert.equal(updated.result.data.version, initial.result.data.version + 1);
+    assert.equal(updated.result.replayed, false);
+    assert.equal((await invoke(change, firstSignature)).status, 409);
+    const replay = await invoke(change);
+    assert.equal(replay.status, 200, JSON.stringify(replay.result));
+    assert.equal(replay.result.replayed, true);
+    assert.equal(replay.result.auditReference, updated.result.auditReference);
+    assert.equal(replay.result.data.version, updated.result.data.version);
+    assert.equal((await invoke(requestBody("UpdateTaskStatus", { taskId: edit, status: "open" }, initial.result.data.version))).status, 409);
+    assert.equal((await invoke(requestBody("CountOpenTasks"))).result.data.openTasks.count, originalCount + 1);
+
+    assert.equal((await invoke(requestBody("ReadTaskStatus", { taskId: foreign }))).status, 403);
+    assert.equal((await invoke(requestBody("UpdateTaskStatus", { taskId: foreign, status: "done" }, 1))).status, 403);
+    assert.equal((await invoke(requestBody("ReadTaskStatus", { taskId: exclusion }))).status, 403);
+    assert.equal((await invoke(requestBody("CountOpenTasks", { workspaceId: foreignWorkspace }))).status, 400);
+    const count = requestBody("CountOpenTasks");
+    assert.equal((await invoke(count, signRequest(count, null))).status, 401);
+    assert.equal((await invoke(count, signRequest(count, { ...pins, receiverRevision: "e".repeat(40) }))).status, 403);
+    assert.equal((await invoke(count, signRequest(count, pins, parent.grantId))).status, 403);
+
+    const audit = (await db.admin.query("select operation,count(*)::int as n from crm_workspace_task_access_events where grant_id=$1 group by operation order by operation", [grantId])).rows;
+    assert.deepEqual(audit, [{ operation: "CountOpenTasks", n: 3 }, { operation: "ReadTaskStatus", n: 1 }, { operation: "UpdateTaskStatus", n: 2 }]);
+    const receipts = (await db.admin.query("select count(*)::int as n from crm_command_receipts where resource_id=$1", [edit])).rows[0].n;
+    assert.equal(receipts, 1);
+    await db.admin.query("update crm_workspace_task_access_grants set revoked_at=clock_timestamp() where id=$1", [grantId]);
+    assert.equal((await invoke(requestBody("CountOpenTasks"))).status, 403);
+    assert.equal((await invoke(change)).status, 403);
   });
   await t.test('separate Preview stage rejects non-LongFog and keeps original Production identity uniqueness',async()=>{
    const c=await owner!.connect();try{await c.query(`begin;grant create on schema public to ${meta};grant ${meta} to neondb_owner with admin false,inherit false,set true;set local role ${meta}`);await assert.rejects(c.query(await sql('evelyn_autonomous_preview_qa')),/AUTONOMOUS_PREVIEW_INSTALLER_BOUNDARY/);await c.query('rollback');

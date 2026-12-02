@@ -182,6 +182,7 @@
   "overrides": {
     "dompurify": "3.4.17",
     "undici": "6.29.1",
+    "cross-spawn": "7.1.2",
     "@vercel/cli-config@0.2.7": {
       "zod": "4.6.7"
     },
