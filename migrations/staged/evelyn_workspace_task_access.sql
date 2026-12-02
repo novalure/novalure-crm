@@ -110,7 +110,7 @@ language sql volatile security definer set search_path=pg_catalog,public as $sco
     and g.revoked_at is null and not g.disabled
     and g.not_before<=clock_timestamp() and (g.expires_at is null or g.expires_at>clock_timestamp())
     and actor.status='active' and actor.role='agent' and actor.product_role='novalure_operator'
-    and workspace.operating_model='novalure_internal' and workspace.customer_type='novalure_internal'
+    and workspace.operating_model='novalure_internal'
   for share of g,workload,actor,workspace
 $scope$;
 revoke all on function public.crm_lock_workspace_task_access_grant(uuid,uuid) from public,novalure_app;
