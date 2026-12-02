@@ -185,9 +185,10 @@ export async function handleWorkspaceTaskAccess(request: Request, options: Optio
     async function recordAccess(tx: TenantTransaction, auditReference: string) {
       await revalidate(tx);
       await tx.execute(`insert into public.crm_workspace_task_access_events
-        (grant_id,workspace_id,actor_user_id,nonce,operation,request_hash,oidc_jti_hash,audit_reference)
-        values($1,$2,$3,$4,$5,$6,$7,$8)`,
-      [grant.id, grant.workspace_id, grant.actor_user_id, nonce, command.operation, requestHash, claims.jtiHash, auditReference]);
+        (grant_id,workspace_id,actor_user_id,nonce,operation,correlation_id,request_hash,oidc_jti_hash,audit_reference)
+        values($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+      [grant.id, grant.workspace_id, grant.actor_user_id, nonce, command.operation, command.correlationId,
+        requestHash, claims.jtiHash, auditReference]);
     }
 
     const result = await withCrmRead(session, async (tx, fresh) => {

@@ -160,6 +160,13 @@ test('Core Task V2 installation preserves original owners, setup capability and 
     assert.equal(initial.status, 200, JSON.stringify(initial.result));
     assert.deepEqual(Object.keys(initial.result.data).sort(), ["status","taskId","updatedAt","version"]);
     assert.equal(initial.result.data.status, "open");
+    const correlated = (await db.admin.query(`select operation,correlation_id,audit_reference
+      from crm_workspace_task_access_events where workspace_id=$1 and correlation_id=any($2::uuid[]) order by operation`,
+    [CRM_MACHINE_WORKSPACE_ID, [baseline.result.correlationId, initial.result.correlationId]])).rows;
+    assert.deepEqual(correlated, [
+      { operation: "CountOpenTasks", correlation_id: baseline.result.correlationId, audit_reference: baseline.result.auditReference },
+      { operation: "ReadTaskStatus", correlation_id: initial.result.correlationId, audit_reference: initial.result.auditReference },
+    ]);
     const change = requestBody("UpdateTaskStatus", { taskId: edit, status: "done" }, initial.result.data.version);
     const firstSignature = signRequest(change), updated = await invoke(change, firstSignature);
     assert.equal(updated.status, 200, JSON.stringify(updated.result));

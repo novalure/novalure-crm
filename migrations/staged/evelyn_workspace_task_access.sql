@@ -72,6 +72,7 @@ create table public.crm_workspace_task_access_events (
   actor_user_id uuid not null,
   nonce uuid not null,
   operation text not null check(operation in ('CountOpenTasks','ReadTaskStatus','UpdateTaskStatus')),
+  correlation_id uuid not null,
   request_hash text not null check(request_hash ~ '^[a-f0-9]{64}$'),
   oidc_jti_hash text not null check(oidc_jti_hash ~ '^[a-f0-9]{64}$'),
   audit_reference uuid not null,
@@ -80,6 +81,9 @@ create table public.crm_workspace_task_access_events (
   foreign key(grant_id,workspace_id,actor_user_id)
     references public.crm_workspace_task_access_grants(id,workspace_id,actor_user_id)
 );
+
+create index crm_workspace_task_events_by_correlation
+  on public.crm_workspace_task_access_events(workspace_id,correlation_id);
 
 alter table public.crm_workspace_task_access_events enable row level security;
 alter table public.crm_workspace_task_access_events force row level security;
