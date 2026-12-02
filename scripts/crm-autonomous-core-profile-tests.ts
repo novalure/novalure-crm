@@ -122,7 +122,7 @@ test('Core Task V2 installation preserves original owners, setup capability and 
     assert.deepEqual(await profile(), before);
 
     const pins = { receiverDeploymentId: "dpl_SyntheticTaskAccess", receiverRevision: "f".repeat(40) };
-    const env = { ...auth().env, VERCEL: "1", VERCEL_ENV: "production", VERCEL_TARGET_ENV: "production",
+    const env: NodeJS.ProcessEnv = { ...auth().env, NODE_ENV: "production", VERCEL: "1", VERCEL_ENV: "production", VERCEL_TARGET_ENV: "production",
       VERCEL_PROJECT_ID: studioEnquiryProject, VERCEL_DEPLOYMENT_ID: pins.receiverDeploymentId, VERCEL_GIT_COMMIT_SHA: pins.receiverRevision };
     const requestBody = (operation: string, patch: Record<string, unknown> = {}, expectedVersion: number | null = null) =>
       ({ ...body(operation, patch, expectedVersion), contractVersion: workspaceTaskAccessContract });
