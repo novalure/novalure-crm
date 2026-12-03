@@ -11,8 +11,9 @@ import {crmPayloadDigest} from '../src/lib/crm-command';
 import { handleWorkspaceTaskAccess, workspaceTaskAccessContract, workspaceTaskReceiverDomain } from "../src/lib/crm-workspace-task-access";
 import { studioEnquiryProject } from "../src/lib/studio-enquiry-contract";
 import {CRM_MACHINE_WORKSPACE_ID,CRM_MACHINE_ISSUER,CRM_MACHINE_AUDIENCE,CRM_MACHINE_OWNER_ID,CRM_MACHINE_PROJECT_ID,CRM_MACHINE_SUBJECT,type CrmMachineAuthOptions} from '../src/lib/crm-machine-auth';
-import type {TenantPool} from '../src/lib/db/tenant-client';
+import {withTenantTransaction,type TenantPool} from '../src/lib/db/tenant-client';
 import {closeLocalTestPool} from '../src/lib/db/local-test-transport';
+import {compareTaskDue,taskDueState,taskLocalDateTimeToInstant} from '../src/lib/task-due';
 
 // One existing disposable loopback harness. This is a real non-superuser
 // original-owner / NOLOGIN metadata-owner composition, never a native proof.
@@ -110,6 +111,38 @@ test('Core Task V2 installation preserves original owners, setup capability and 
     try {
       await stage.query(`begin;grant create on schema public to ${meta};grant ${meta} to neondb_owner with admin false,inherit false,set true;set local role ${meta}`);
       await stage.query(await sql("evelyn_workspace_task_access"));
+      const taskAccessProfile = async () => (await stage.query(`select jsonb_build_object(
+        'tables',(select jsonb_agg(jsonb_build_object('id',c.oid,'owner',c.relowner,'acl',c.relacl,
+          'rls',c.relrowsecurity,'forced',c.relforcerowsecurity) order by c.oid)
+          from pg_class c where c.oid in ('public.crm_workspace_task_access_grants'::regclass,'public.crm_workspace_task_access_events'::regclass)),
+        'policies',(select jsonb_agg(to_jsonb(p) order by p.oid) from pg_policy p
+          where p.polrelid in ('public.crm_workspace_task_access_grants'::regclass,'public.crm_workspace_task_access_events'::regclass)),
+        'triggers',(select jsonb_agg(to_jsonb(t) order by t.oid) from pg_trigger t
+          where t.tgrelid in ('public.crm_workspace_task_access_grants'::regclass,'public.crm_workspace_task_access_events'::regclass)),
+        'functions',(select jsonb_agg(jsonb_build_object('id',p.oid,'owner',p.proowner,'acl',p.proacl,
+          'body',pg_get_functiondef(p.oid)) order by p.oid) from pg_proc p
+          where p.oid in ('public.crm_workspace_task_grant_immutable()'::regprocedure,'public.crm_lock_workspace_task_access_grant(uuid,uuid)'::regprocedure)),
+        'otherConstraints',(select jsonb_agg(to_jsonb(c) order by c.oid) from pg_constraint c
+          where c.conrelid in ('public.crm_workspace_task_access_grants'::regclass,'public.crm_workspace_task_access_events'::regclass)
+            and c.conname<>'crm_workspace_task_access_events_operation_check')) as profile`)).rows[0].profile;
+      const originalTaskAccess = await taskAccessProfile();
+      // The follow-up must reject an original owner without the metadata role
+      // and an unexpected CHECK. Neither rejection may replace a wider policy.
+      await stage.query('savepoint wrong_list_owner;reset role');
+      await assert.rejects(stage.query(await sql('evelyn_workspace_task_list_access')), /WORKSPACE_TASK_LIST_INSTALLER_DENIED/);
+      await stage.query('rollback to savepoint wrong_list_owner;release savepoint wrong_list_owner');
+      await stage.query(`savepoint wrong_list_check;alter table public.crm_workspace_task_access_events
+        drop constraint crm_workspace_task_access_events_operation_check;
+        alter table public.crm_workspace_task_access_events add constraint crm_workspace_task_access_events_operation_check
+        check(operation in ('CountOpenTasks','ReadTaskStatus','UpdateTaskStatus','SYNTHETIC_UNEXPECTED_OPERATION'))`);
+      await assert.rejects(stage.query(await sql('evelyn_workspace_task_list_access')), /WORKSPACE_TASK_LIST_ORIGINAL_CHECK_DRIFT/);
+      await stage.query('rollback to savepoint wrong_list_check;release savepoint wrong_list_check');
+      await stage.query(await sql('evelyn_workspace_task_list_access'));
+      assert.deepEqual(await taskAccessProfile(), originalTaskAccess);
+      const listCheck = (await stage.query(`select pg_get_constraintdef(oid,false) as definition,convalidated
+        from pg_constraint where conrelid='public.crm_workspace_task_access_events'::regclass
+          and conname='crm_workspace_task_access_events_operation_check'`)).rows[0];
+      assert.deepEqual(listCheck, { definition: "CHECK ((operation = ANY (ARRAY['CountOpenTasks'::text, 'ReadTaskStatus'::text, 'UpdateTaskStatus'::text, 'ListOpenTasks'::text])))", convalidated: true });
       await stage.query(`insert into public.crm_workspace_task_access_grants
         (id,workload_id,workspace_id,actor_user_id,authority_reference,delegation_public_key)
         values($1,$2,$3,$4,'SYNTHETIC workspace task authorization',$5)`,
@@ -195,8 +228,162 @@ test('Core Task V2 installation preserves original owners, setup capability and 
     assert.deepEqual(audit, [{ operation: "CountOpenTasks", n: 3 }, { operation: "ReadTaskStatus", n: 1 }, { operation: "UpdateTaskStatus", n: 2 }]);
     const receipts = (await db.admin.query("select count(*)::int as n from crm_command_receipts where resource_id=$1", [edit])).rows[0].n;
     assert.equal(receipts, 1);
+    await t.test('ListOpenTasks returns at most eight current scoped rows, minimized fields and durable read-only audits', async () => {
+      const firstCommand = requestBody('ListOpenTasks');
+      assert.deepEqual(Object.keys(firstCommand).sort(), ['contractVersion','correlationId','expectedVersion','idempotencyKey','operation','patch']);
+      const first = await invoke(firstCommand);
+      assert.equal(first.status, 200, JSON.stringify(first.result));
+      assert.deepEqual(Object.keys(first.result.data).sort(), ['asOf','tasks','total']);
+      assert.equal(first.headers.get('cache-control'), 'private, no-store');
+      const originalTotal = first.result.data.total;
+      assert.ok(Number.isSafeInteger(originalTotal));
+      assert.ok(originalTotal >= 0);
+      assert.equal(new Date(first.result.data.asOf).toISOString(), first.result.data.asOf);
+
+      const batchProject = randomUUID(), permissionProject = randomUUID(), readOnlyActor = randomUUID();
+      await db.admin.query(`insert into projects(id,workspace_id,name,type) values
+        ($1,$3,'SYNTHETIC task list batch','Internal'),($2,$3,'SYNTHETIC explicit permission boundary','Internal')`,
+      [batchProject, permissionProject, CRM_MACHINE_WORKSPACE_ID]);
+      await db.admin.query(`insert into project_pipeline_permissions(workspace_id,project_id,user_id,can_read,can_edit_deals)
+        values($1,$2,$3,true,false)`, [CRM_MACHINE_WORKSPACE_ID,batchProject,actor]);
+      // novalure_operator is an actual workspace manager. An explicit false
+      // permission row does not revoke that manager authority. The isolated
+      // non-manager below proves the canonical read/edit/revocation predicate,
+      // without claiming that it is the fixed delegated service grant's role.
+      await db.admin.query(`insert into workspace_users(id,workspace_id,name,email,role,product_role,status)
+        values($1,$2,'SYNTHETIC non-manager task reader','task-reader@example.invalid','agent','novalureServiceOps','active')`,
+      [readOnlyActor, CRM_MACHINE_WORKSPACE_ID]);
+      await db.admin.query(`insert into project_pipeline_permissions(workspace_id,project_id,user_id,can_read,can_edit_deals)
+        values($1,$2,$3,true,false)`, [CRM_MACHINE_WORKSPACE_ID,permissionProject,readOnlyActor]);
+      const permissionState = () => withTenantTransaction({ workspaceId: CRM_MACHINE_WORKSPACE_ID, actorId: readOnlyActor },
+        tx => tx.queryOne<{manager:boolean;canRead:boolean;canEdit:boolean}>(`select crm_workspace_manager($1::uuid) as manager,
+          crm_project_access($1::uuid,$2::uuid,false) as "canRead",crm_project_access($1::uuid,$2::uuid,true) as "canEdit"`,
+        [CRM_MACHINE_WORKSPACE_ID,permissionProject]), {pool:db.pool as unknown as TenantPool});
+      assert.deepEqual(await permissionState(), {manager:false,canRead:true,canEdit:false});
+      await db.admin.query('update project_pipeline_permissions set can_read=false where workspace_id=$1 and project_id=$2 and user_id=$3',
+        [CRM_MACHINE_WORKSPACE_ID,permissionProject,readOnlyActor]);
+      assert.deepEqual(await permissionState(), {manager:false,canRead:false,canEdit:false});
+
+      type ListedFixture = {id:string;title:string;due:string;priority:'Hoch'|'Mittel'|'Normal'};
+      const batch: ListedFixture[] = Array.from({length:10}, (_,index) => ({id:randomUUID(),
+        title:index===0 ? `SYNTHETIC ${'long task title '.repeat(24)}` : `SYNTHETIC listed task ${index}`,
+        due:new Date(Date.UTC(2001,0,1+Math.floor(index/3),12)).toISOString(),
+        priority:(['Hoch','Mittel','Normal'] as const)[index%3]!}));
+      const today = taskDueState(first.result.data.asOf, new Date(first.result.data.asOf)).dateKey!;
+      const todayEnd = taskLocalDateTimeToInstant(`${today}T23:59:59`, 'Europe/Vienna');
+      assert.ok(todayEnd);
+      const extra: ListedFixture[] = [
+        {id:randomUUID(),title:'SYNTHETIC current Vienna day',due:todayEnd.toISOString(),priority:'Mittel'},
+        {id:randomUUID(),title:'SYNTHETIC future normal',due:'2099-12-01T12:00:00.000Z',priority:'Normal'},
+        {id:randomUUID(),title:'SYNTHETIC undated high',due:'',priority:'Hoch'},
+        {id:randomUUID(),title:'SYNTHETIC undated normal',due:'',priority:'Normal'},
+      ];
+      for (const task of [...batch,...extra]) await db.admin.query(`insert into tasks
+        (id,workspace_id,project_id,title,due_at,priority,status,metadata) values($1,$2,$3,$4,$5::timestamptz,$6,'open',
+          '{"description":"SYNTHETIC private description must not be returned"}')`,
+      [task.id,CRM_MACHINE_WORKSPACE_ID,batchProject,task.title,task.due||null,task.priority]);
+      const done = randomUUID(), synthetic = randomUUID(), privateTask = randomUUID();
+      await db.admin.query(`insert into tasks(id,workspace_id,project_id,title,due_at,status,metadata,data_classification) values
+        ($1,$4,$5,'SYNTHETIC closed task','1999-01-01T00:00:00Z','done','{}','NOVALURE_INTERNAL'),
+        ($2,$4,$5,'SYNTHETIC Website Sales excluded','1999-01-01T00:00:00Z','open','{"websiteSales":{"syntheticTest":true}}','NOVALURE_INTERNAL'),
+        ($3,$4,$5,'SYNTHETIC private classification','1999-01-01T00:00:00Z','open','{}','PRIVATE_FRANZ')`,
+      [done,synthetic,privateTask,CRM_MACHINE_WORKSPACE_ID,batchProject]);
+      const taskState = async () => (await db.admin.query(`select id,title,status,due_at,priority,version,updated_at,metadata
+        from tasks where workspace_id=any($1::uuid[]) order by id`, [ [CRM_MACHINE_WORKSPACE_ID,foreignWorkspace] ])).rows;
+      const effectState = async () => (await db.admin.query(`select
+        (select count(*)::int from crm_command_receipts) as receipts,
+        (select count(*)::int from audit_logs) as audits,
+        (select count(*)::int from crm_domain_events) as events`)).rows[0];
+      const tasksBeforeRead = await taskState(), effectsBeforeRead = await effectState();
+      const listCommand = requestBody('ListOpenTasks'), listSignature = signRequest(listCommand);
+      const listed = await invoke(listCommand, listSignature);
+      assert.equal(listed.status, 200, JSON.stringify(listed.result));
+      assert.equal(listed.result.replayed, false);
+      assert.equal(listed.result.data.total, originalTotal + batch.length + extra.length);
+      assert.equal(listed.result.data.tasks.length, 8);
+      assert.deepEqual(Object.keys(listed.result.data).sort(), ['asOf','tasks','total']);
+      assert.deepEqual(Object.keys(listed.result).sort(), ['auditReference','contractVersion','correlationId','data','grantId','operation','replayed','workspaceId']);
+      const replyAsOf = new Date(listed.result.data.asOf);
+      assert.equal(replyAsOf.toISOString(), listed.result.data.asOf);
+      const expected = [...batch].sort((a,b) => compareTaskDue(a,b,replyAsOf)).slice(0,8).map(task => {
+        const due = taskDueState(task.due, replyAsOf, 'Europe/Vienna');
+        return {taskId:task.id,title:task.title.slice(0,240),dueDate:due.dateKey,priority:task.priority,
+          urgencyReasons:[...(due.overdue?['overdue']:[]),...(due.group==='today'?['due_today']:[]),...(task.priority==='Hoch'?['high_priority']:[])]};
+      });
+      assert.deepEqual(listed.result.data.tasks, expected);
+      assert.ok(listed.result.data.tasks.some((task:{title:string}) => task.title.length===240));
+      assert.equal((await invoke(listCommand, listSignature)).status, 409);
+      const secondRead = await invoke(listCommand);
+      assert.equal(secondRead.status, 200, JSON.stringify(secondRead.result));
+      assert.equal(secondRead.result.replayed, false);
+      assert.notEqual(secondRead.result.auditReference, listed.result.auditReference);
+      const readAudit = (await db.admin.query(`select nonce,operation,correlation_id,request_hash,audit_reference,count(*) over()::int as total
+        from crm_workspace_task_access_events where grant_id=$1 and correlation_id=$2 order by created_at,nonce`,
+      [grantId,listCommand.correlationId])).rows;
+      assert.equal(readAudit.length, 2);
+      for (const event of readAudit) assert.deepEqual({operation:event.operation,correlationId:event.correlation_id,
+        requestHash:event.request_hash,total:event.total}, {operation:'ListOpenTasks',correlationId:listCommand.correlationId,
+        requestHash:crmPayloadDigest(listCommand),total:2});
+      assert.deepEqual(new Set(readAudit.map((event:{audit_reference:string})=>event.audit_reference)),
+        new Set([listed.result.auditReference,secondRead.result.auditReference]));
+      const signedNonce = JSON.parse(Buffer.from(listSignature.split('.')[2]!, 'base64url').toString('utf8')).nonce;
+      assert.equal(readAudit.filter((event:{nonce:string})=>event.nonce===signedNonce).length,1);
+      assert.equal((await db.admin.query('select count(*)::int as n from crm_command_receipts where idempotency_key=$1',
+        [listCommand.idempotencyKey])).rows[0].n,0);
+      for (const patch of [{workspaceId:foreignWorkspace},{projectId:project},{actorId:actor},{taskId:batch[0]!.id}])
+        assert.equal((await invoke(requestBody('ListOpenTasks',patch))).status,400);
+      assert.equal((await invoke(requestBody('ListOpenTasks',{},1))).status,400);
+      const wrongPins = requestBody('ListOpenTasks');
+      assert.equal((await invoke(wrongPins,signRequest(wrongPins,{...pins,receiverRevision:'e'.repeat(40)}))).status,403);
+      const wrongGrant = requestBody('ListOpenTasks');
+      assert.equal((await invoke(wrongGrant,signRequest(wrongGrant,pins,parent.grantId))).status,403);
+
+      // Manager authority is real: removing a project row does not simulate its
+      // revocation. Current membership/module/grant revocations are tested below.
+      await db.admin.query('update project_pipeline_permissions set can_read=false where workspace_id=$1 and project_id=$2 and user_id=$3',
+        [CRM_MACHINE_WORKSPACE_ID,batchProject,actor]);
+      assert.equal((await invoke(requestBody('ListOpenTasks'))).result.data.total,listed.result.data.total);
+      const moduleBefore = (await db.admin.query('select id,enabled from workspace_module_settings where workspace_id=$1 and module_key=\'tasks\'',
+        [CRM_MACHINE_WORKSPACE_ID])).rows[0];
+      const moduleId = randomUUID();
+      try {
+        await db.admin.query(`insert into workspace_module_settings(id,workspace_id,module_key,enabled)
+          values($1,$2,'tasks',false) on conflict(workspace_id,module_key) do update set enabled=false`, [moduleId,CRM_MACHINE_WORKSPACE_ID]);
+        assert.equal((await invoke(requestBody('ListOpenTasks'))).status,403);
+      } finally {
+        if (moduleBefore) await db.admin.query('update workspace_module_settings set enabled=$2 where id=$1',[moduleBefore.id,moduleBefore.enabled]);
+        else await db.admin.query('delete from workspace_module_settings where id=$1',[moduleId]);
+      }
+      try {
+        await db.admin.query("update workspace_users set status='invited' where id=$1",[actor]);
+        assert.equal((await invoke(requestBody('ListOpenTasks'))).status,403);
+      } finally { await db.admin.query("update workspace_users set status='active' where id=$1",[actor]); }
+      assert.deepEqual(await taskState(),tasksBeforeRead);
+      assert.deepEqual(await effectState(),effectsBeforeRead);
+      // Read fields must remain minimized even on an empty or small page. The
+      // same fixture rows are completed explicitly, never by the list request.
+      await db.admin.query("update tasks set status='done' where id=any($1::uuid[])",[batch.map(task=>task.id)]);
+      const tasksBeforeSmallRead = await taskState();
+      const small = await invoke(requestBody('ListOpenTasks'));
+      assert.equal(small.status,200,JSON.stringify(small.result));
+      assert.equal(small.result.data.total,originalTotal+extra.length);
+      assert.equal(small.result.data.tasks.length,Math.min(8,small.result.data.total));
+      const smallAsOf = new Date(small.result.data.asOf);
+      for (const task of extra) {
+        const actual = small.result.data.tasks.find((row:{taskId:string})=>row.taskId===task.id);
+        assert.ok(actual,task.title);
+        const due=taskDueState(task.due,smallAsOf,'Europe/Vienna');
+        assert.deepEqual(actual,{taskId:task.id,title:task.title,dueDate:due.dateKey,priority:task.priority,
+          urgencyReasons:[...(due.overdue?['overdue']:[]),...(due.group==='today'?['due_today']:[]),...(task.priority==='Hoch'?['high_priority']:[])]});
+      }
+      const excludedIds = new Set<string>([done,synthetic,privateTask,foreign,exclusion,edit]);
+      assert.equal(small.result.data.tasks.some((row:{taskId:string})=>excludedIds.has(row.taskId)),false);
+      assert.deepEqual(await taskState(),tasksBeforeSmallRead);
+      assert.deepEqual(await effectState(),effectsBeforeRead);
+    });
     await db.admin.query("update crm_workspace_task_access_grants set revoked_at=clock_timestamp() where id=$1", [grantId]);
     assert.equal((await invoke(requestBody("CountOpenTasks"))).status, 403);
+    assert.equal((await invoke(requestBody("ListOpenTasks"))).status, 403);
     assert.equal((await invoke(change)).status, 403);
   });
   await t.test('separate Preview stage rejects non-LongFog and keeps original Production identity uniqueness',async()=>{

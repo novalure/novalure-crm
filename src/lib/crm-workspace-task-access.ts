@@ -13,6 +13,7 @@ import {
 import { CrmMachineAuthError, getCrmMachineBearer, verifyCrmMachineToken, type CrmMachineAuthOptions } from "./crm-machine-auth";
 import { readKnowledgeJson } from "./knowledge-center/http";
 import { KnowledgeCenterError } from "./knowledge-center/policy";
+import { taskDueState, taskUrgencyReasons } from "./task-due";
 
 export const workspaceTaskAccessContract = "crm-workspace-task-access-v1";
 export const workspaceTaskReceiverDomain = `${workspaceTaskAccessContract}-receiver.POST.${autonomousAccessPath}`;
@@ -29,6 +30,7 @@ type TaskStatusReceipt = { taskId: string; status: TaskStatus; version: number; 
 type CommandHeader = { contractVersion: typeof workspaceTaskAccessContract; correlationId: string; idempotencyKey: string };
 type Command = CommandHeader & (
   | { operation: "CountOpenTasks"; expectedVersion: null; patch: Record<string, never> }
+  | { operation: "ListOpenTasks"; expectedVersion: null; patch: Record<string, never> }
   | { operation: "ReadTaskStatus"; expectedVersion: null; patch: { taskId: string } }
   | { operation: "UpdateTaskStatus"; expectedVersion: number; patch: { taskId: string; status: TaskStatus } }
 );
@@ -49,7 +51,8 @@ function parseCommand(value: unknown): Command {
   const request = exactObject(value, fields);
   if (request.contractVersion !== workspaceTaskAccessContract || !uuidV4.test(String(request.idempotencyKey))) denied("INVALID_REQUEST", 400);
   assertCrmUuid(request.correlationId);
-  if (request.operation === "CountOpenTasks" && request.expectedVersion === null) exactObject(request.patch, []);
+  if ((request.operation === "CountOpenTasks" || request.operation === "ListOpenTasks") && request.expectedVersion === null)
+    exactObject(request.patch, []);
   else if (request.operation === "ReadTaskStatus" && request.expectedVersion === null) {
     const patch = exactObject(request.patch, ["taskId"]);
     assertCrmUuid(patch.taskId, "taskId");
@@ -137,6 +140,42 @@ async function countOpenTasks(tx: TenantTransaction, workspaceId: string) {
   return { openTasks: { count: countOrVersion(row.count, 0), asOf: timestamp(row.asOf) } };
 }
 
+async function listOpenTasks(tx: TenantTransaction, workspaceId: string) {
+  const row = await tx.queryOne<{ total: string; asOf: Date; tasks: unknown }>(`with allowed_tasks as materialized (
+    select t.id,t.title,t.due_at,t.priority from public.tasks t
+    where ${internalTask} and ${readableTask} and ${enabledTasks} and t.status='open'
+  ) select statement_timestamp() as "asOf",(select count(*)::text from allowed_tasks) as total,
+    coalesce((select jsonb_agg(jsonb_build_object('taskId',batch.id,'title',left(batch.title,240),
+      'dueAt',batch.due_at,'priority',batch.priority) order by batch.due_at asc nulls last,
+      case batch.priority when 'Hoch' then 0 when 'Mittel' then 1 else 2 end,batch.id)
+      from (select * from allowed_tasks order by due_at asc nulls last,
+        case priority when 'Hoch' then 0 when 'Mittel' then 1 else 2 end,id limit 8) batch),'[]'::jsonb) as tasks
+    from public.workspaces workspace where workspace.id=$1::uuid and workspace.operating_model='novalure_internal'
+      and not exists(select 1 from public.workspace_module_settings settings where settings.workspace_id=workspace.id
+        and settings.module_key='tasks' and not settings.enabled)`, [workspaceId]);
+  if (!row) denied();
+  const asOf = timestamp(row.asOf), total = countOrVersion(row.total, 0);
+  if (!Array.isArray(row.tasks) || row.tasks.length > 8 || row.tasks.length !== Math.min(total, 8))
+    denied("INVALID_CRM_RESPONSE", 502);
+  const tasks = row.tasks.map(value => {
+    if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length !== 4 ||
+        !["taskId", "title", "dueAt", "priority"].every(key => Object.hasOwn(value, key)))
+      denied("INVALID_CRM_RESPONSE", 502);
+    const task = value as Record<string, unknown>;
+    const taskId = assertCrmUuid(task.taskId, "taskId");
+    if (typeof task.title !== "string" || typeof task.priority !== "string" || !["Hoch", "Mittel", "Normal"].includes(task.priority) ||
+        (task.dueAt !== null && typeof task.dueAt !== "string")) denied("INVALID_CRM_RESPONSE", 502);
+    // PostgreSQL JSON timestamps can have microseconds. Normalize through Date
+    // before using the same millisecond-precision parser as the CRM queue.
+    const instant = task.dueAt === null ? null : new Date(task.dueAt as string);
+    const due = taskDueState(instant && Number.isFinite(instant.valueOf()) ? instant.toISOString() : "", row.asOf);
+    const priority = task.priority as "Hoch" | "Mittel" | "Normal";
+    return { taskId, title: task.title.slice(0, 240).replace(/[\uD800-\uDBFF]$/, ""), dueDate: due.dateKey, priority,
+      urgencyReasons: taskUrgencyReasons({ status: "open", priority }, due) };
+  });
+  return { asOf, total, tasks };
+}
+
 /** Production-only receiver for the separate workspace task grant. */
 export async function handleWorkspaceTaskAccess(request: Request, options: Options = {}): Promise<Response> {
   const headers = { "Cache-Control": "private, no-store" };
@@ -194,9 +233,10 @@ export async function handleWorkspaceTaskAccess(request: Request, options: Optio
     const result = await withCrmRead(session, async (tx, fresh) => {
       if (fresh.role !== "agent" || fresh.productRole !== "novalure_operator" || !hasProductCapability(fresh.productRole, "novalure:internal"))
         denied();
-      if (command.operation === "CountOpenTasks") {
+      if (command.operation === "CountOpenTasks" || command.operation === "ListOpenTasks") {
         await beginAccess(tx);
-        const data = await countOpenTasks(tx, fresh.workspaceId);
+        const data = command.operation === "ListOpenTasks" ? await listOpenTasks(tx, fresh.workspaceId) :
+          await countOpenTasks(tx, fresh.workspaceId);
         const auditReference = randomUUID();
         await recordAccess(tx, auditReference);
         return { data, auditReference, replayed: false };
