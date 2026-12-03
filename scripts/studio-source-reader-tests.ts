@@ -147,7 +147,7 @@ type VerificationResult = Awaited<ReturnType<NonNullable<CrmMachineAuthOptions["
 
 function runtime(): NodeJS.ProcessEnv {
   return {
-    CRM_STUDIO_SOURCE_ENABLED: "1", CRM_MACHINE_AUTH_ENABLED: "1",
+    NODE_ENV: "test", CRM_STUDIO_SOURCE_ENABLED: "1", CRM_MACHINE_AUTH_ENABLED: "1",
     VERCEL: "1", VERCEL_ENV: "production", VERCEL_TARGET_ENV: "production",
     VERCEL_PROJECT_ID: studioEnquiryProject, VERCEL_URL: host,
     VERCEL_DEPLOYMENT_ID: "dpl_SyntheticOwnerTest", VERCEL_GIT_COMMIT_SHA: "f".repeat(40),
@@ -226,7 +226,7 @@ test("Studio SOURCE rejects browser/session requests and any other URL before ve
 });
 
 test("Studio SOURCE requires actual immutable production receiver metadata", async () => {
-  const invalid: NodeJS.ProcessEnv[] = [
+  const invalid: Partial<NodeJS.ProcessEnv>[] = [
     { VERCEL: undefined }, { VERCEL_ENV: "preview" }, { VERCEL_TARGET_ENV: "preview" },
     { VERCEL_PROJECT_ID: "prj_SyntheticOther" }, { VERCEL_URL: undefined },
     { VERCEL_URL: "novalure-feature-novalure.vercel.app" },

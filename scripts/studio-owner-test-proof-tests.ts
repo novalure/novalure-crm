@@ -18,7 +18,7 @@ function fixture() {
   const rawBody=JSON.stringify(payload), nowMs=Date.now(), timestamp=String(Math.floor(nowMs/1000));
   const ownerProof=timestamp+"."+createHmac("sha256",secret)
     .update(`novalure-studio-synthetic-test-v1.${timestamp}.${payload.operationId}.${email}`,"utf8").digest("base64url");
-  const env = { VERCEL: "1", VERCEL_ENV: "production", VERCEL_PROJECT_ID: "prj_R32Okl6AHijTohvuKmryuTLjWMsk",
+  const env: NodeJS.ProcessEnv = { NODE_ENV: "test", VERCEL: "1", VERCEL_ENV: "production", VERCEL_PROJECT_ID: "prj_R32Okl6AHijTohvuKmryuTLjWMsk",
     VERCEL_GIT_COMMIT_SHA: "a".repeat(40), STUDIO_PUBLIC_ENQUIRY_RELEASE_SHA: "a".repeat(40),
     STUDIO_PUBLIC_ENQUIRY_ENABLED: "1", STUDIO_PUBLIC_ENQUIRY_APPROVAL_ID: "synthetic-unit-only",
     STUDIO_PUBLIC_ENQUIRY_CRM_PROJECT_ID: "prj_R32Okl6AHijTohvuKmryuTLjWMsk",

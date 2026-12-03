@@ -192,7 +192,7 @@ test("real snapshots cannot use Preview allowlists; Production synthetic proof i
   assert.equal(verifyStudioSyntheticTestProof(r, proof(r.operationId, "other@example.invalid"), env), false);
   assert.equal(verifyStudioSyntheticTestProof(r, proof(r.operationId, qaEmail, "1000000000"), env), false);
   assert.equal(verifyStudioSyntheticTestProof(r, null, env), false);
-  assert.equal(verifyStudioSyntheticTestProof(r, proof(r.operationId), { ...env, STUDIO_ENQUIRY_SIGNING_SECRET: "other-synthetic-signing-secret-123456789" }), false);
+  assert.equal(verifyStudioSyntheticTestProof(r, proof(r.operationId), { ...env, STUDIO_ENQUIRY_SIGNING_SECRET: randomUUID() }), false);
   r.snapshot.syntheticTest = false; r.payloadHash = studioEnquiryHash(JSON.stringify(r.snapshot));
   assert.equal(parseStudioEnquiryRequest(r).snapshot.syntheticTest, false);
   assert.equal(studioEnquiryRecipientsAllowed(r.snapshot), false);
