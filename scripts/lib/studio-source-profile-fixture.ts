@@ -114,7 +114,7 @@ export async function startStudioSourceProfileFixture() {
       join forms f on f.workspace_id=p.workspace_id and f.project_id=p.id and f.id=$4
       where p.workspace_id=$1 and p.id=$2`, [studio.workspaceId, studio.projectId, studio.actorId, studio.formId])).rows;
     assert.equal(canonical.length, 1);
-    assert.deepEqual(canonical[0], { id: studio.projectId, workspace_id: studio.workspaceId, division: "WEB_DESIGN",
+    assert.deepEqual(canonical[0], { id: studio.projectId, workspace_id: studio.workspaceId, division: "REAL_ESTATE_GROWTH",
       data_classification: "NOVALURE_INTERNAL", data_purpose: "crm_sales", status: "active", role: "agent", product_role: "novalure_operator",
       form_id: studio.formId, form_status: "aktiv" });
     for (const actorId of [studio.actorId, f.operator.userId, f.legacyActor.userId, f.delegatedHuman.userId]) {

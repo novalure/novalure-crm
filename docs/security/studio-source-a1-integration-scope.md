@@ -200,27 +200,33 @@ SOURCE and machine/qualification deltas separately. A direct-SQL NULL-limit
 issue and an optional accepted-timestamp issue were fixed and independently
 rechecked. No App or whole-release approval follows from these scoped reviews.
 
-Actual isolated PG/RLS, immutable-projection, late-revoke/expiry, concurrent
-qualification and commit-UNKNOWN cases remain required. The combined
-`scripts/lib/studio-source-profile-fixture.ts` reuses the existing isolated
-service-actor harness and unchanged Settings/Core stages, then the four new
-Studio stages in that same database. `scripts/studio-source-integration-tests.ts`
-prepares the SOURCE-to-Qualify/receipt/task chain, current revocation,
-real admission expiry and permanent marker containment through the existing
-`test:studio-enquiry` cloud-CI entry. Its execution result must be read from the
-actual candidate run; these test definitions alone are not PG or native proof.
+The combined `scripts/lib/studio-source-profile-fixture.ts` reuses the existing
+isolated service-actor harness, unchanged Settings/Core stages and the four new
+Studio stages in that same disposable database. Its catalog/ACL checks preserve
+the original profile. Actual results must come from the exact candidate's
+`test:studio-enquiry` cloud-CI run; definitions alone are not PG or native proof.
 
-The qualification positive control deliberately uses a preassigned canonical
-Contact plus independently seeded, clearly synthetic READY research resources.
-It is not proof that a completely new Studio enquiry can qualify. A separate
-reserve/finalize case creates the actual new Contact and checks its NULL
-`organization_id`: SOURCE/proof can pass, while qualification must remain
-`CONTACT_SCOPE_DENIED` with the original Lead and no Deal or Task. This is a
-concrete unfinished Studio association contract in addition to the missing
-production authority. No contact is reassigned to make that negative case pass.
-No stub authenticator, relaxed owner/ACL guard or fake READY research resource
-may replace that missing integration. The current Qualify path still requires
-genuine Company/Location and current READY observation in its existing scope.
-Production SOURCE/issuer objects, five registered references and real effect/
-checkpoint/outbox composition remain activation dependencies, separate from
-this local source candidate.
+The fixed Studio intake project is canonically `REAL_ESTATE_GROWTH` under
+migrations 030/087/094. SOURCE must retain that exact original Project, Lead,
+Contact and Submission. The existing Sales grant lock and Company/Pipeline
+guards require `WEB_DESIGN`. The current Studio case therefore cannot be a
+positive Sales qualification control. Its actual earliest scope denial must
+remain explicit, with exactly one original Lead, no Deal and no Task. Neither
+the fixture nor product may reclassify the canonical project to make it pass.
+
+A freshly reserved/finalized Studio enquiry also creates a Contact whose
+`organization_id` is NULL. That is a separate unfinished association contract;
+a preceding project/scope rejection does not prove that the contact guard was
+reached. Do not invent a Company, Location or READY observation, or reassign a
+contact, to bypass either boundary. Existing separate WEB_DESIGN qualification,
+receipt, Task, replay and commit-UNKNOWN evidence stays scoped to that family;
+it is not a successful Studio-to-Qualify integration.
+
+The bounded Studio fixture instead checks the real reserve/finalize original,
+SOURCE/Owner-proof reads and replay under its unchanged canonical scope, plus
+the actual denied Sales boundary and absence of qualification side effects.
+Current SOURCE grant/attestation tuple, expiry and revocation remain mandatory.
+No stub authenticator, relaxed owner/ACL guard or fake research resource may
+replace the missing business composition. Production SOURCE/issuer objects,
+five registered references and real effect/checkpoint/outbox composition remain
+additional activation dependencies, separate from these source checks.
