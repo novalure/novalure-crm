@@ -73,6 +73,14 @@ operator/metadata-owner procedure rather than transferring existing tables.
 The normal source excludes synthetic transfers. A synthetic flag, TEST text,
 fixture row, public snapshot or confirmation timestamp is never authorization.
 
+A SOURCE grant with the existing all-or-none Owner-Test tuple is restricted to
+that exact synthetic original and its current stored proof. It cannot list or
+match normal live receipts, including after the Owner-Test admission expires.
+Only an unpinned grant retains the normal live-receipt path. This restriction is
+enforced by both SOURCE candidate selection and the transfer matcher; no caller
+flag selects or widens the grant. The existing tuple, receiver, expiry and
+revocation checks remain in force.
+
 The existing intake checks the full-body signature, fresh timestamp and the
 additional Owner-Test HMAC. Current persistence keeps the original transfer but
 does not keep a distinct verified Owner-Test attestation. The narrow extension

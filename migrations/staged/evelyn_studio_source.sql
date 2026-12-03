@@ -187,7 +187,8 @@ begin
   if not found then return;end if;
   return query select r.operation_id,r.revision,r.payload_hash,r.workspace_id,r.lead_id,r.submission_id,r.accepted_at,r.source_seq,r.synthetic_test
     from public.crm_studio_source_receipts r where r.workspace_id=g.workspace_id and r.source_seq>p_after
-      and(not r.synthetic_test or public.crm_studio_source_owner_test_proof(p_workload,p_grant,r.operation_id,r.revision,
+      and((g.owner_test_operation_id is null and not r.synthetic_test)
+        or public.crm_studio_source_owner_test_proof(p_workload,p_grant,r.operation_id,r.revision,
         r.payload_hash,r.lead_id,r.submission_id,date_trunc('milliseconds',r.accepted_at)) is not null)
     order by r.source_seq limit p_limit;
 end $body$;
@@ -214,7 +215,7 @@ begin
     and source_seq>boundary
     and p_accepted_at is not null and date_trunc('milliseconds',accepted_at)=p_accepted_at;
   if not found then return false;end if;
-  return(p_submission_mode='live' and not t.synthetic_test) or
+  return(g.owner_test_operation_id is null and p_submission_mode='live' and not t.synthetic_test) or
     (p_submission_mode='test' and public.crm_studio_source_owner_test_proof(p_workload,p_grant,p_operation,p_revision,p_payload_hash,p_lead,p_submission,
       date_trunc('milliseconds',t.accepted_at)) is not null);
 end $body$;

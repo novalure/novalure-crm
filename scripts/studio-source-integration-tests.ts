@@ -57,6 +57,16 @@ async function sourceCall(f: Fixture, source: SourceGrant, body: unknown) {
     body: JSON.stringify(body) }), { ...auth(), env: verifierEnv(f, "unused@example.invalid"), pool: f.runtimePool as unknown as TenantPool });
   return { status: response.status, body: await response.json() as SourceReply };
 }
+async function sourceMatches(f: Fixture, source: SourceGrant, c: Intake, mode: "live" | "test") {
+  const rows = await withPublicSubmissionTransaction({ actorId: f.studio.actorId, workspaceId: f.studio.workspaceId },
+    () => queryRows<{ matched: boolean }>(`select public.crm_studio_source_transfer_matches(
+      $1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid,$6::integer,$7,$8::uuid,$9::uuid,$10,$11,$12,$13::timestamptz) as matched`,
+    [source.workloadId, source.sourceGrantId, f.studio.workspaceId, f.studio.projectId, c.original.operationId,
+      c.original.revision, c.original.payloadHash, c.leadId, c.submissionId, f.receiver.deploymentId, f.receiver.revision,
+      mode, c.acceptedAt]), { readOnly: false, pool: f.runtimePool as unknown as TenantPool });
+  assert.equal(rows.length, 1);
+  return rows[0].matched;
+}
 async function workspaceCounts(f: Fixture) {
   return (await f.db.admin.query(`select
     (select count(*)::int from contacts where workspace_id=$1) as contacts,
@@ -112,16 +122,18 @@ test("canonical Studio intake and SOURCE proof are real; Sales remains blocked a
       union all select identity_id from crm_website_sales_machine_workloads where id=$2`, [f.sourceWorkloadId, f.legacy.workloadId])).rows;
     assert.deepEqual(new Set(identities.map(row => row.identity_id)), new Set(["EVELYN_CRM_AUTONOMOUS_INTERNAL_IDENTITY", "EVELYN_WEBSITE_SALES_INTERNAL_IDENTITY"]));
 
-    const accept = async (persistProof = true): Promise<Intake> => {
+    const accept = async (persistProof = true, syntheticTest = true): Promise<Intake> => {
       const email = `studio-${randomUUID()}@example.invalid`, before = await workspaceCounts(f);
       assert.equal((await f.db.admin.query("select count(*)::int as n from contacts where workspace_id=$1 and lower(email)=lower($2)", [f.studio.workspaceId, email])).rows[0].n, 0);
       const snapshot: StudioEnquirySnapshot = { schemaVersion: "studio-enquiry-snapshot-v1", conversationId: randomUUID(), confirmedAt: new Date().toISOString(),
-        consent: { privacy: true, policyVersion: "studio-enquiry-2026-10-19" }, files: [], websites: [], syntheticTest: true,
+        consent: { privacy: true, policyVersion: "studio-enquiry-2026-10-19" }, files: [], websites: [], syntheticTest,
         brief: { values: { goals: "SYNTHETIC text-only website request", name: "SYNTHETIC fresh Studio contact", email, contactMethod: "email" },
           summary: "SYNTHETIC original website enquiry; no external action", openQuestions: [] } };
       const original = parseStudioEnquiryRequest({ version: "studio-enquiry-v1", action: "reserve", operationId: randomUUID(), revision: 1,
         payloadHash: studioEnquiryHash(JSON.stringify(snapshot)), snapshot });
-      const source = await f.admitOwnerTest({ operationId: original.operationId, revision: original.revision, payloadHash: original.payloadHash, expiresAt: future() });
+      const source = syntheticTest
+        ? await f.admitOwnerTest({ operationId: original.operationId, revision: original.revision, payloadHash: original.payloadHash, expiresAt: future() })
+        : await f.registerSource();
       assert.equal((await executeStudioEnquiry(original)).status, "reserved");
       assert.deepEqual(await workspaceCounts(f), before, "Reservation creates no business entity");
       const final = { ...original, action: "finalize" as const }, rawBody = JSON.stringify(final), timestamp = String(Math.floor(Date.now() / 1000));
@@ -131,9 +143,9 @@ test("canonical Studio intake and SOURCE proof are real; Sales remains blocked a
         "x-novalure-signature": buildStudioEnquirySignature(rawBody, timestamp, secret), "x-studio-origin": studioEnquiryStudioOrigin,
         "x-studio-project-id": studioEnquiryStudioProject, "x-studio-synthetic-test-proof": ownerProof };
       assert.equal(verifyStudioEnquirySignature(rawBody, timestamp, headers["x-novalure-signature"], secret), true);
-      const context = verifyStudioOwnerTestRequest({ request: new Request(`${studioEnquiryProductionOrigin}/api/public/website-sales/enquiry`,
-        { method: "POST", headers, body: rawBody }), rawBody, payload: final, env: verifierEnv(f, email) });
-      assert.ok(context);
+      const context = syntheticTest ? verifyStudioOwnerTestRequest({ request: new Request(`${studioEnquiryProductionOrigin}/api/public/website-sales/enquiry`,
+        { method: "POST", headers, body: rawBody }), rawBody, payload: final, env: verifierEnv(f, email) }) : null;
+      assert.equal(Boolean(context), syntheticTest);
       const result = await executeStudioEnquiry(final, { ownerTestContext: persistProof ? context : null });
       assert.equal(result.status, "transmitted");
       if (result.status !== "transmitted") throw new Error("Original accepted receipt missing");
@@ -148,7 +160,7 @@ test("canonical Studio intake and SOURCE proof are real; Sales remains blocked a
       assert.equal(row.organization_id, null, "The fresh accepted contact has no invented Company association");
       assert.equal(row.deal_id, null); assert.equal(row.snapshot_text, JSON.stringify(snapshot)); assert.equal(row.payload_hash, original.payloadHash);
       assert.deepEqual(row.source_verification, row.owner_test_verification);
-      if (persistProof) {
+      if (persistProof && syntheticTest) {
         assert.deepEqual(Object.keys(row.owner_test_verification).sort(), ["authorityReference", "checkedAtMs", "ingressExpiresAtMs", "proofId", "verifiedAtMs"]);
         assert.ok(row.owner_test_verification.verifiedAtMs >= Date.parse(row.accepted_at));
       } else assert.equal(row.owner_test_verification, null);
@@ -180,6 +192,24 @@ test("canonical Studio intake and SOURCE proof are real; Sales remains blocked a
       assert.deepEqual((await sourceCall(f, primary.source, { cursor: null, limit: 25 })).body, page.body);
       const repeated = await sourceCall(f, primary.source, { operation: "owner_test_proof", subject: subject(f, primary) });
       assert.deepEqual(repeated.body, proof.body);
+    });
+    await t.test("owner-pinned grants expose only their exact synthetic original; unpinned grants retain live authority", async () => {
+      const live = await accept(false, false), before = await workspaceCounts(f);
+      const pinnedPage = await sourceCall(f, primary.source, { cursor: null, limit: 25 });
+      assert.equal(pinnedPage.status, 200);
+      assert.deepEqual(pinnedPage.body.events?.map(event => event.operationId), [primary.original.operationId]);
+      assert.equal(await sourceMatches(f, primary.source, live, "live"), false);
+      assert.equal(await sourceMatches(f, primary.source, live, "test"), false);
+      assert.equal(await sourceMatches(f, primary.source, primary, "test"), true);
+      assert.equal(await sourceMatches(f, primary.source, primary, "live"), false);
+      const normalPage = await sourceCall(f, live.source, { cursor: null, limit: 25 });
+      assert.equal(normalPage.status, 200);
+      assert.deepEqual(normalPage.body.events?.map(event => event.operationId), [live.original.operationId]);
+      assert.equal(normalPage.body.events?.[0].syntheticTest, false);
+      assert.equal(await sourceMatches(f, live.source, live, "live"), true);
+      assert.equal(await sourceMatches(f, live.source, live, "test"), false);
+      assert.equal(await sourceMatches(f, live.source, primary, "test"), false);
+      assert.deepEqual(await workspaceCounts(f), before, "Grant reads and match checks create no effects");
     });
     await t.test("whole-tuple, missing-proof, another synthetic operation and tenant mismatches never acquire source authority", async () => {
       const before = await originalRow(f, primary), counts = await workspaceCounts(f);
@@ -234,6 +264,7 @@ test("canonical Studio intake and SOURCE proof are real; Sales remains blocked a
       await f.db.admin.query("select pg_sleep(greatest(0,extract(epoch from $1::timestamptz-clock_timestamp()))+0.02)", [expiresAt]);
       const page = await sourceCall(f, source, { cursor: null, limit: 25 }); assert.equal(page.status, 200);
       assert.equal(page.body.events?.some(event => event.operationId === primary.original.operationId), false);
+      assert.deepEqual(page.body.events, [], "Expired owner pins never fall back to normal live receipts");
       assert.equal((await sourceCall(f, source, { operation: "owner_test_proof", subject: subject(f, primary, source) })).status, 403);
       const replay = await executeStudioEnquiry(primary.final); assert.equal(replay.status, "transmitted");
       assert.deepEqual(await originalRow(f, primary), before); assert.deepEqual(await workspaceCounts(f), counts);
