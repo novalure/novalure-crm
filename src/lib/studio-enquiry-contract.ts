@@ -132,9 +132,9 @@ export function parseStudioEnquiryRequest(v: unknown): StudioEnquiryRequest {
 export function buildStudioEnquirySignature(body: string, timestamp: string, secret: string) {
   return createHmac("sha256", secret).update(`${studioEnquiryVersion}.${timestamp}.${body}`, "utf8").digest("base64url");
 }
-export function verifyStudioEnquirySignature(body: string, timestamp: string | null, signature: string | null, secret: string | undefined) {
+export function verifyStudioEnquirySignature(body: string, timestamp: string | null, signature: string | null, secret: string | undefined, nowMs = Date.now()) {
   if (!secret || Buffer.byteLength(secret) < 32 || !timestamp || !/^\d{10,11}$/.test(timestamp) ||
-      Math.abs(Date.now() / 1000 - Number(timestamp)) > 300 || !signature || signature.length > 128) return false;
+      !Number.isSafeInteger(nowMs) || Math.abs(nowMs / 1000 - Number(timestamp)) > 300 || !signature || signature.length > 128) return false;
   const expected = Buffer.from(buildStudioEnquirySignature(body, timestamp, secret));
   const actual = Buffer.from(signature);
   return actual.length === expected.length && timingSafeEqual(actual, expected);
@@ -152,13 +152,13 @@ export function studioEnquiryRecipientsAllowed(snapshot: StudioEnquirySnapshot, 
 
 /** Same existing Studio proof contract; a public snapshot flag is never test authority. */
 export function verifyStudioSyntheticTestProof(request: StudioEnquiryRequest, proof: string | null,
-  env: NodeJS.ProcessEnv = process.env) {
+  env: NodeJS.ProcessEnv = process.env, nowMs = Date.now()) {
   const email = request.snapshot.brief.values.email?.trim().toLowerCase();
   const testEmail = env.NOVALURE_STUDIO_SYNTHETIC_TEST_EMAIL?.trim().toLowerCase();
   const secret = env.STUDIO_ENQUIRY_SIGNING_SECRET;
   if (!request.snapshot.syntheticTest || !email || email !== testEmail || !secret || Buffer.byteLength(secret) < 32 || !proof) return false;
   const match = /^([0-9]{10,11})\.([A-Za-z0-9_-]{43})$/.exec(proof);
-  if (!match || Math.abs(Math.floor(Date.now() / 1000) - Number(match[1])) > 300) return false;
+  if (!match || !Number.isSafeInteger(nowMs) || Math.abs(Math.floor(nowMs / 1000) - Number(match[1])) > 300) return false;
   const signature = createHmac("sha256", secret)
     .update(`novalure-studio-synthetic-test-v1.${match[1]}.${request.operationId}.${email.trim().toLowerCase()}`, "utf8")
     .digest("base64url");

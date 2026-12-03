@@ -8,7 +8,9 @@ import { CRM_MACHINE_AUDIENCE, CRM_MACHINE_ENVIRONMENT, CRM_MACHINE_ISSUER, CRM_
 import { handleWebsiteSalesMachine, websiteSalesMachineContract, websiteSalesMachinePath, websiteSalesMachineDelegationDomain,
   type WebsiteSalesMachineRequest, type WebsiteSalesMachineOptions } from "../src/lib/website-sales-machine";
 import { registerWebsiteSalesMachineAccess, type WebsiteSalesMachineRegistration } from "../src/lib/website-sales-machine-registration";
-import { websiteSalesIrelandContract, runWebsiteSalesIrelandCommand, type WebsiteSalesIrelandCommand } from "../src/lib/db/website-sales-ireland-repositories";
+import { websiteSalesIrelandContract, runWebsiteSalesIrelandCommand, validateWebsiteSalesIrelandCommand,
+  websiteSalesStudioTransferReference, type WebsiteSalesIrelandCommand } from "../src/lib/db/website-sales-ireland-repositories";
+import { websiteSalesStudioAuthority, withWebsiteSalesMachineAuthority, type WebsiteSalesMachineAuthority } from "../src/lib/website-sales-machine-authority";
 import { websiteSalesStudioContract, type WebsiteSalesStudioCommand } from "../src/lib/website-sales-studio-types";
 import { websiteSalesLifecycleContract } from "../src/lib/website-sales-lifecycle-types";
 import type { TenantPool } from "../src/lib/db/tenant-client";
@@ -18,6 +20,62 @@ type Workflow = { id: string; version: number; evidenceDigest: string; status: s
 type View = { location: { id: string }; workflow: Workflow; companyName?: string };
 type Reply = { code: string; status: string; data: View; currentData: View; machine: { departmentId: string }; replayed: boolean; persisted: boolean;
   requestHash: string; idempotencyKey: string; scope: { workspaceId: string; projectId: string; companyId: string; locationId: string | null } };
+
+test("accepted Studio references remain qualify-only exact signed input without client synthetic flags", () => {
+  const transfer = { sourceGrantId: randomUUID(), operationId: randomUUID(), revision: 1,
+    payloadHash: "a".repeat(64), leadId: randomUUID(), submissionId: randomUUID(), acceptedAt: "2026-12-03T10:00:00.000Z" };
+  const command: WebsiteSalesIrelandCommand = { contractVersion: websiteSalesIrelandContract, operation: "qualify",
+    projectId: randomUUID(), companyId: randomUUID(), locationId: randomUUID(), expectedVersion: 1,
+    idempotencyKey: randomUUID(), correlationId: randomUUID(), payload: { contactId: randomUUID(),
+      opportunitySummary: "Synthetic original enquiry", nextAction: "Internal review", expectedEvidenceDigest: "b".repeat(64) } };
+  assert.equal(validateWebsiteSalesIrelandCommand(command), command); // Existing Research input remains valid.
+  assert.deepEqual(websiteSalesStudioTransferReference(transfer), transfer);
+  const bound = { ...command, payload: { ...command.payload, studioTransfer: transfer } };
+  assert.equal(validateWebsiteSalesIrelandCommand(bound), bound);
+  assert.notEqual(crmPayloadDigest(bound), crmPayloadDigest({ ...bound, payload: { ...bound.payload,
+    studioTransfer: { ...transfer, sourceGrantId: randomUUID() } } }));
+  for (const extra of [{ syntheticTest: true }, { workspaceId: randomUUID() }, { crmProjectId: randomUUID() }]) {
+    assert.throws(() => websiteSalesStudioTransferReference({ ...transfer, ...extra }), { code: "UNKNOWN_FIELD" });
+  }
+  for (const invalid of [{ revision: 0 }, { payloadHash: "unbound" }, { acceptedAt: undefined }, { acceptedAt: "2026-12-03T10:00:00+00:00" }]) {
+    assert.throws(() => websiteSalesStudioTransferReference({ ...transfer, ...invalid }), { code: "INVALID_STUDIO_TRANSFER" });
+  }
+  for (const operation of ["observe", "prepare_offer", "stop"] as const) {
+    const payload = operation === "observe" ? { prospect: {}, studioTransfer: transfer }
+      : operation === "prepare_offer" ? { content: {}, expectedEvidenceDigest: "b".repeat(64), studioTransfer: transfer }
+      : { reason: "NO_FIT", sourceReference: "Synthetic stop", studioTransfer: transfer };
+    assert.throws(() => validateWebsiteSalesIrelandCommand({ ...command, operation, payload,
+      ...(operation === "observe" ? { locationVersion: 1 } : {}) }), { code: "UNKNOWN_FIELD" });
+  }
+});
+
+test("Studio source context is distinct, frozen and restricted to the exact qualify execute or reconciliation", async () => {
+  const scope = { projectId: randomUUID(), companyId: randomUUID(), locationId: randomUUID() };
+  const actorId = randomUUID(), workspaceId = randomUUID(), identityId = "synthetic-sales-identity";
+  const session = { authenticated: true, source: "database", userId: actorId, workspaceId,
+    serviceIdentity: { identityId, role: "Evelyn.Service", consumer: "EVELYN", environment: "production", jtiHash: "a".repeat(64) }
+  } as Parameters<typeof websiteSalesStudioAuthority>[0];
+  const source = { workloadId: randomUUID(), sourceGrantId: randomUUID() };
+  const context: WebsiteSalesMachineAuthority = { workspaceId, actorId, identityId, grantId: randomUUID(), workloadId: randomUUID(),
+    departmentId: "SALES", agentId: "synthetic.sales", taskId: randomUUID(), scope, operation: "qualify", mode: "execute", target: "workflow" };
+  assert.throws(() => websiteSalesStudioAuthority(session, scope, source.sourceGrantId), { code: "SESSION_REQUIRED" });
+  await withWebsiteSalesMachineAuthority(context, async () => {
+    assert.throws(() => websiteSalesStudioAuthority(session, scope, source.sourceGrantId), { code: "SALES_MACHINE_AUTHORITY_REQUIRED" });
+  });
+  for (const mode of ["execute", "reconcile"] as const) await withWebsiteSalesMachineAuthority({ ...context, mode, studioSource: source }, async () => {
+    const verified = websiteSalesStudioAuthority(session, scope, source.sourceGrantId);
+    assert.deepEqual(verified, source);
+    assert.notEqual(verified.workloadId, context.workloadId);
+    assert.equal(Object.isFrozen(verified), true);
+    assert.throws(() => websiteSalesStudioAuthority(session, scope, randomUUID()), { code: "SALES_MACHINE_AUTHORITY_REQUIRED" });
+  });
+  for (const mode of ["read"] as const) await withWebsiteSalesMachineAuthority({ ...context, mode, studioSource: source }, async () => {
+    assert.throws(() => websiteSalesStudioAuthority(session, scope, source.sourceGrantId), { code: "SALES_MACHINE_AUTHORITY_REQUIRED" });
+  });
+  await withWebsiteSalesMachineAuthority({ ...context, target: "studio", studioSource: source }, async () => {
+    assert.throws(() => websiteSalesStudioAuthority(session, scope, source.sourceGrantId), { code: "SALES_MACHINE_AUTHORITY_REQUIRED" });
+  });
+});
 
 test("dedicated Sales machine authority and receipt reconciliation use real PostgreSQL and canonical CRM effects", { timeout: 240000 }, async t => {
   const db = await startLocalSalesDb();

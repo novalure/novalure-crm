@@ -10,13 +10,26 @@ export type WebsiteSalesMachineAuthority = Readonly<{
   operation: string; mode: "execute" | "read" | "reconcile"; target: "workflow" | "studio" | "lifecycle" | "autonomy";
   scopes?: readonly string[];
   resources?: readonly Readonly<{companyId:string;locationId:string;grantId:string;digest:string}>[];
+  studioSource?: Readonly<{ workloadId: string; sourceGrantId: string }>;
 }>;
 const authority = new AsyncLocalStorage<WebsiteSalesMachineAuthority>();
 
 /** Server composition only: installed after OIDC, saved grant and delegation verification.
  * No request field or generic service session can create this context. */
 export function withWebsiteSalesMachineAuthority<T>(value: WebsiteSalesMachineAuthority, callback: () => Promise<T>) {
-  return authority.run(Object.freeze({ ...value, ...(value.scopes ? { scopes: Object.freeze([...value.scopes]) } : {}), scope: Object.freeze({ ...value.scope }) }), callback);
+  return authority.run(Object.freeze({ ...value, ...(value.scopes ? { scopes: Object.freeze([...value.scopes]) } : {}),
+    ...(value.studioSource ? { studioSource: Object.freeze({ ...value.studioSource }) } : {}), scope: Object.freeze({ ...value.scope }) }), callback);
+}
+
+/** Only the receiver can bind an accepted Studio source after checking both current grants. */
+export function websiteSalesStudioAuthority(session: AppSession, scope: Scope, sourceGrantId: string) {
+  const machine = websiteSalesActorAuthority(session, scope, "qualify");
+  const bound = authority.getStore();
+  if (!machine || bound?.target !== "workflow" || bound.operation !== "qualify" ||
+    !["execute", "reconcile"].includes(bound.mode) || !bound.studioSource || bound.studioSource.sourceGrantId !== sourceGrantId) {
+    throw new CrmCommandError("SALES_MACHINE_AUTHORITY_REQUIRED", "A current exact Studio source context is required", 403);
+  }
+  return bound.studioSource;
 }
 
 export function websiteSalesActorAuthority(session: AppSession, scope: Scope, operation: string, target: "workflow" | "studio" | "lifecycle" | "autonomy" = "workflow") {
