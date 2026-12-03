@@ -3,7 +3,7 @@
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import type { Project } from "@/lib/crm-types";
 import { eligibleServiceActorScope, getServiceActorPending, provisionSalesServiceActor, reconcileSalesServiceActor,
-  ServiceActorClientError, type ServiceActorFields, type ServiceActorScope } from "@/lib/website-sales-service-actor-client";
+  ServiceActorClientError, STUDIO_SERVICE_PROJECT_ID, type ServiceActorFields, type ServiceActorScope } from "@/lib/website-sales-service-actor-client";
 
 type Props = ServiceActorScope & { projects: Project[]; language: string };
 export function WebsiteSalesServiceActorPanel({ workspaceId, actorId, sessionWorkspaceId, sessionRole, operatingModel,
@@ -11,7 +11,8 @@ export function WebsiteSalesServiceActorPanel({ workspaceId, actorId, sessionWor
   const de = language === "de", id = useId();
   const scope = useMemo(() => ({ workspaceId, actorId, sessionWorkspaceId, sessionRole, operatingModel, canManage, contextProjectId }),
     [workspaceId, actorId, sessionWorkspaceId, sessionRole, operatingModel, canManage, contextProjectId]);
-  const available = projects.filter(project => project.workspaceId === workspaceId && project.division === "WEB_DESIGN");
+  const available = projects.filter(project => project.workspaceId === workspaceId && (project.division === "WEB_DESIGN"
+    || project.id === STUDIO_SERVICE_PROJECT_ID && project.division === "REAL_ESTATE_GROWTH" && project.status === "Aktiv"));
   const [draft, setDraft] = useState<ServiceActorFields>({ projectId: available.some(project => project.id === contextProjectId) ? contextProjectId! : "",
     email: "", name: "", authorityReference: "" });
   const pending = getServiceActorPending(scope);
@@ -57,7 +58,7 @@ export function WebsiteSalesServiceActorPanel({ workspaceId, actorId, sessionWor
   };
   return <section className="min-w-0 space-y-4 rounded-lg border border-stone-200 bg-white p-5" aria-labelledby={id + "-title"} data-service-actor-provisioner>
     <div><h3 id={id + "-title"} className="text-lg font-semibold text-slate-950">{de ? "Sales-Dienstkonto" : "Sales service account"}</h3>
-      <p className="mt-2 max-w-prose text-sm text-stone-600">{de ? "Eigenes Konto ohne interaktive Anmeldung. Es erhält nur Leserechte für ein bestehendes internes Webdesign-Projekt. Die aktuellen Owner- und Projektrechte werden beim Speichern erneut geprüft." : "A separate account without interactive sign-in. It receives read access to an existing internal Web Design project. Current Owner and project authority are rechecked when saving."}</p></div>
+      <p className="mt-2 max-w-prose text-sm text-stone-600">{de ? "Eigenes Konto ohne interaktive Anmeldung. Es erhält nur Leserechte für ein bestehendes internes Webdesign-Projekt oder das Studio-Projekt. Die aktuellen Owner- und Projektrechte werden beim Speichern erneut geprüft." : "A separate account without interactive sign-in. It receives read access to an existing internal Web Design project or the Studio project. Current Owner and project authority are rechecked when saving."}</p></div>
     {message ? <p role="status" className="rounded-md border border-stone-200 bg-stone-50 p-3 text-sm">{messages[message]}</p> : null}
     {pending?.state === "INVALID" || pending?.state === "SCOPE_CHANGED" ? <p role="alert" className="text-sm text-amber-900">{de
       ? "Ein ursprünglicher Vorgang ist nicht in diesem Kontext verfügbar. Zum ursprünglichen Konto-, Workspace- und Projektkontext zurückkehren; keine neue Anlage starten."

@@ -77,18 +77,19 @@ function receiver(request: Request, env: NodeJS.ProcessEnv) {
 
 // Every operation authenticates the same workload and current receiver-bound
 // SOURCE grant. Lookup pins narrow that scope; they never select a new scope.
-const gateSql = `with principal as materialized (
-  select id from public.crm_authenticate_autonomous_workload($1,$2,$3,$4,$5,$6::uuid,$7)
-  where workspace_id=$6::uuid and identity_id='EVELYN_CRM_AUTONOMOUS_INTERNAL_IDENTITY'
+const gateSql = (studio: boolean) => `with principal as materialized (
+  select id from public.${studio ? "crm_authenticate_studio_service_workload" : "crm_authenticate_autonomous_workload"}($1,$2,$3,$4,$5,$6::uuid,$7)
+  where workspace_id=$6::uuid and identity_id='${studio ? "EVELYN_STUDIO_INTAKE_INTERNAL_IDENTITY" : "EVELYN_CRM_AUTONOMOUS_INTERNAL_IDENTITY"}'
 ), gate as materialized (
   select p.id,v.grant_id,v.after_seq from principal p
   cross join lateral public.crm_studio_source_position('production',p.id,$8,$9,$10,$11) v
   where clock_timestamp()<to_timestamp($12::double precision)
+    ${studio ? "and public.crm_studio_service_source_grant_matches(p.id,v.grant_id,$8,$9)" : ""}
     and exists(select 1 from public.workspace_users a where a.workspace_id=$6::uuid and a.id=$13::uuid
       and a.status='active' and a.role='agent' and a.product_role='novalure_operator')
     and exists(select 1 from public.forms f where f.workspace_id=$6::uuid and f.id=$14::uuid and f.project_id=$15::uuid and f.status='aktiv')
 )`;
-const pageSql = `${gateSql}, candidates as materialized (
+const pageSql = (studio: boolean) => `${gateSql(studio)}, candidates as materialized (
   select t.* from gate g cross join lateral public.crm_studio_source_candidates(g.id,g.grant_id,g.after_seq,$16::integer+1) t
 ), page as materialized (
   select c.*,l.id is not null and s.id is not null as scope_valid
@@ -105,7 +106,7 @@ select g.grant_id as "sourceGrantId",coalesce((select bool_and(scope_valid) from
   (select count(*)>$16::integer from candidates) as "hasMore",
   (select v.next_cursor from public.crm_studio_source_position('production',g.id,$8,$9,$10,$11,(select max(source_seq) from page)) v) as "nextCursor"
 from gate g`;
-const proofSql = `${gateSql} select g.grant_id as "sourceGrantId",
+const proofSql = (studio: boolean) => `${gateSql(studio)} select g.grant_id as "sourceGrantId",
   public.crm_studio_source_owner_test_proof(g.id,g.grant_id,$16::uuid,$17::integer,$18,$19::uuid,$20::uuid,$21::timestamptz) as proof
 from gate g where g.grant_id=$22::uuid`;
 function accepted(v: unknown): v is StudioAcceptedSourceTransfer {
@@ -117,6 +118,11 @@ export async function readStudioSource(request: Request, options: ReaderOptions 
   if (env.CRM_STUDIO_SOURCE_ENABLED !== "1") return Response.json({ code: "STUDIO_SOURCE_DISABLED" }, { status: 503, headers });
   try {
     const target = receiver(request, env), bearer = getCrmMachineBearer(request.headers);
+    // This server-owned selector is an explicit realm cutover. Never pick an
+    // arbitrary identity from two otherwise identical production OIDC claims.
+    const principalKind = env.CRM_STUDIO_SOURCE_PRINCIPAL_KIND ?? "CORE_LEGACY";
+    if (principalKind !== "CORE_LEGACY" && principalKind !== "STUDIO_SERVICE") denied();
+    const studio = principalKind === "STUDIO_SERVICE";
     const credential = request.headers.get("x-evelyn-studio-source") ?? "";
     if (!bearer || !/^[A-Za-z0-9_-]{43}$/.test(credential) || Buffer.from(credential, "base64url").toString("base64url") !== credential) denied();
     const claims = await verifyCrmMachineToken(bearer, options);
@@ -137,7 +143,7 @@ export async function readStudioSource(request: Request, options: ReaderOptions 
         to_regprocedure('public.crm_studio_source_candidates(uuid,uuid,bigint,integer)') is not null and
         to_regprocedure('public.crm_studio_source_owner_test_proof(uuid,uuid,uuid,integer,text,uuid,uuid,timestamp with time zone)') is not null as ready`);
       if (!stage?.ready) throw new Error("STUDIO_SOURCE_STAGE_REQUIRED");
-      return queryRows<{sourceGrantId: string;proof?: unknown;scopeValid?: boolean;events?: unknown;hasMore?: boolean;nextCursor?: string|null}>(lookup ? proofSql : pageSql, values);
+      return queryRows<{sourceGrantId: string;proof?: unknown;scopeValid?: boolean;events?: unknown;hasMore?: boolean;nextCursor?: string|null}>(lookup ? proofSql(studio) : pageSql(studio), values);
     }, { readOnly: true, pool: options.pool });
     if (rows.length !== 1 || !uuid.test(rows[0].sourceGrantId)) denied();
     const row = rows[0], pins = { sourceGrantId: row.sourceGrantId, receiverRevision: target.revision, receiverDeploymentId: target.deploymentId };

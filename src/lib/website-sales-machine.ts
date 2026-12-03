@@ -7,6 +7,7 @@ import {executeWebsiteSalesConversationCommand,readWebsiteSalesConversation,reco
 import { compactWebsiteSalesOperationsReceipt } from "./website-sales-operations-receipt";
 import {websiteSalesConversationContract,type SalesConversationCommand} from "./website-sales-conversation-types";
 import "server-only";
+import { handleStudioFollowupMachine } from "./studio-followup-machine";
 import { createPublicKey, randomUUID, verify } from "node:crypto";
 import { ZodError } from "zod";
 import type { AppSession } from "./auth/session";
@@ -178,6 +179,13 @@ export async function handleWebsiteSalesMachine(request: Request, options: Websi
       || request.headers.has("cookie") || request.headers.has("origin")) denied("SALES_ACCESS_DENIED", 401);
     const bearer = getCrmMachineBearer(request.headers);
     if (!bearer) denied("SALES_ACCESS_DENIED", 401);
+    const raw = await readKnowledgeJson(request, ["contractVersion", "target", "operation", "request"], 131072);
+    // The existing Company-based Studio contract remains unchanged. This exact
+    // discriminator enters its own closed principal/delegation/purpose path.
+    const candidate = raw as { target?: unknown; request?: { command?: { contractVersion?: unknown } } };
+    if (candidate?.target === "studio" && candidate.request?.command?.contractVersion === "crm-studio-followup-v1") {
+      return handleStudioFollowupMachine(request, raw, options);
+    }
     const claims = await verifyCrmMachineToken(bearer, options.machineAuth);
     const principals = await queryAuthenticationRows<Principal>(principalSql,
       [claims.issuer, claims.audience, claims.projectId, claims.ownerId, claims.subject, claims.workspaceId, claims.environment], options);
@@ -186,7 +194,7 @@ export async function handleWebsiteSalesMachine(request: Request, options: Websi
     const principal = principals[0]!;
     if (principal.workspace_id !== claims.workspaceId) denied();
     const delegation = parseDelegation(request.headers.get("x-evelyn-delegation"));
-    const body = parseRequest(await readKnowledgeJson(request, ["contractVersion", "target", "operation", "request"], 131072));
+    const body = parseRequest(raw);
     const grant = (await queryAuthenticationRows<Grant>(grantSql, [principal.id, delegation.grantId], options))[0];
     if (!grant || grant.workspace_id !== claims.workspaceId) denied();
     bind(grant, body);

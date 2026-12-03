@@ -1,6 +1,7 @@
 import "server-only";
 import type { AppSession } from "@/lib/auth/session";
 import { CRM_MACHINE_WORKSPACE_ID } from "@/lib/crm-machine-auth";
+import { studioEnquiryCrmProject } from "@/lib/studio-enquiry-contract";
 import { assertCrmFields, assertCrmUuid, CrmCommandError, executeCrmCommand, reconcileCrmCommand,
   withCrmCommandPreflight, type TenantTransactionOptions } from "@/lib/crm-command";
 
@@ -28,8 +29,10 @@ export async function provisionWebsiteSalesServiceActor(session: AppSession, inp
   if (session.serviceIdentity || session.source !== "cookie" || !session.authIdentityId || !session.authSessionId
     || session.workspaceId !== CRM_MACHINE_WORKSPACE_ID) throw new CrmCommandError("FORBIDDEN", "A personal internal owner session is required", 403);
   const { operation, ...payload } = input;
-  const command = { operation: "website_sales.service_actor.provision", projectId: input.projectId,
-    capability: "settings:manage" as const, idempotencyKey: input.idempotencyKey, correlationId: input.correlationId, payload };
+  const studio = input.projectId === studioEnquiryCrmProject;
+  const command = { operation: studio ? "studio.service_actor.provision" : "website_sales.service_actor.provision", projectId: input.projectId,
+    capability: "settings:manage" as const, idempotencyKey: input.idempotencyKey, correlationId: input.correlationId,
+    payload: studio ? { ...payload, serviceActorProfile: "studio_project_read_v1" } : payload };
   // Owner revalidation runs before BOTH a new command and an original-receipt replay.
   return withCrmCommandPreflight(session, command, async (tx, fresh) => {
     const owner = await tx.queryOne<{ allowed: boolean }>(
@@ -45,7 +48,8 @@ export async function provisionWebsiteSalesServiceActor(session: AppSession, inp
     if (operation === "reconcile") return reconcileCrmCommand(fresh, command, options);
     return executeCrmCommand(fresh, command, async (inner) => {
       const row = await inner.queryOne<{ data: Record<string, unknown> }>(
-        "select crm_provision_website_sales_service_actor($1::uuid,$2::uuid,$3,$4,$5) as data",
+        studio ? "select crm_provision_studio_service_actor($1::uuid,$2::uuid,$3,$4,$5) as data"
+          : "select crm_provision_website_sales_service_actor($1::uuid,$2::uuid,$3,$4,$5) as data",
         [fresh.authSessionId, input.projectId, input.email, input.name, input.authorityReference]);
       if (!row?.data) throw new CrmCommandError("PROVISION_UNCONFIRMED", "Service identity provisioning is unconfirmed", 503);
       return row.data;

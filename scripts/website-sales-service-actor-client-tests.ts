@@ -382,6 +382,19 @@ test("admin, platform admin, cross-workspace and non-internal scopes render no p
   ]) assert.equal(panel(f, scope), "");
 });
 
+test("the Owner entry also offers only the exact active canonical Studio project without expanding other Growth projects", () => {
+  const f = fixture(), base = project(f);
+  const studio: Project = { ...base, id: client.STUDIO_SERVICE_PROJECT_ID, division: "REAL_ESTATE_GROWTH", name: "SYNTHETIC canonical Studio" };
+  const html = panel(f, { ...f.scope, contextProjectId: studio.id }, [studio,
+    { ...studio, id: randomUUID(), name: "SYNTHETIC other Growth" },
+    { ...studio, workspaceId: randomUUID(), name: "SYNTHETIC foreign Studio" }]);
+  assert.ok(html.includes(studio.name));
+  assert.equal(html.includes("SYNTHETIC other Growth"), false);
+  assert.equal(html.includes("SYNTHETIC foreign Studio"), false);
+  assert.equal((html.match(/<(?:input|select)\b/gu) ?? []).length, 4);
+  assert.equal(panel(f, f.scope, [{ ...studio, status: "Archiviert" }]).includes(studio.name), false);
+});
+
 test("an uncertain form disables provisioning and a changed project context disables reconciliation", async () => {
   const f = fixture(); await uncertain(f);
   const unknown = panel(f);
