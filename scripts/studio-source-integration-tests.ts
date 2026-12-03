@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHmac, randomUUID, sign } from "node:crypto";
 import { test } from "node:test";
 import { crmPayloadDigest } from "../src/lib/crm-command";
+import { withPublicSubmissionTransaction, queryRows } from "../src/lib/db/client";
 import { CRM_MACHINE_AUDIENCE, CRM_MACHINE_ENVIRONMENT, CRM_MACHINE_ISSUER, CRM_MACHINE_OWNER_ID,
   CRM_MACHINE_PROJECT_ID, CRM_MACHINE_SUBJECT, type CrmMachineAuthOptions } from "../src/lib/crm-machine-auth";
 import { closeLocalTestPool } from "../src/lib/db/local-test-transport";
@@ -90,6 +91,16 @@ test("canonical Studio intake and SOURCE proof are real; Sales remains blocked a
     assert.equal(project.division, "REAL_ESTATE_GROWTH", "Preserve the actual original canonical project; no WEB_DESIGN rewrite");
     assert.notEqual(f.legacy.projectId, f.studio.projectId);
     assert.notEqual(f.sourceWorkloadId, f.legacy.workloadId);
+    const principals = await withPublicSubmissionTransaction({ actorId: f.studio.actorId, workspaceId: f.studio.workspaceId },
+      () => queryRows<{ id: string; workspace_id: string; identity_id: string }>(
+        "select id,workspace_id,identity_id from public.crm_authenticate_autonomous_workload($1,$2,$3,$4,$5,$6::uuid,$7)",
+        [CRM_MACHINE_ISSUER, CRM_MACHINE_AUDIENCE, CRM_MACHINE_PROJECT_ID, CRM_MACHINE_OWNER_ID, CRM_MACHINE_SUBJECT,
+          f.studio.workspaceId, CRM_MACHINE_ENVIRONMENT]), { readOnly: true });
+    assert.deepEqual(principals, [{ id: f.sourceWorkloadId, workspace_id: f.studio.workspaceId,
+      identity_id: "EVELYN_CRM_AUTONOMOUS_INTERNAL_IDENTITY" }], "The unchanged database authenticator binds exactly one seeded identity");
+    const coreGrants = await f.asAutonomousOwner(async c => (await c.query(
+      "select count(*)::int as n from public.crm_autonomous_access_grants where workload_id=$1", [f.sourceWorkloadId])).rows[0].n);
+    assert.equal(coreGrants, 0, "SOURCE has its own grant; no Core Task grant or dummy anchor authorizes it");
     const runtime = await f.runtimePool.connect();
     try {
       assert.deepEqual((await runtime.query("select current_user,session_user,rolsuper,rolbypassrls from pg_roles where rolname=current_user")).rows[0],

@@ -5,7 +5,8 @@ import type { PoolClient } from "pg";
 import { startServiceActorProfileFixture } from "./service-actor-profile-fixture";
 import { LocalSalesPool } from "./local-sales-db.mjs";
 import { closeLocalTestPool } from "../../src/lib/db/local-test-transport";
-import { registerAutonomousCrmAccess, type AutonomousCrmRegistration } from "../../src/lib/crm-autonomous-registration";
+import { CRM_MACHINE_ISSUER, CRM_MACHINE_AUDIENCE, CRM_MACHINE_PROJECT_ID,
+  CRM_MACHINE_OWNER_ID, CRM_MACHINE_SUBJECT, CRM_MACHINE_ENVIRONMENT } from "../../src/lib/crm-machine-auth";
 import { studioEnquiryCrmProject } from "../../src/lib/studio-enquiry-contract";
 import { websiteSalesWorkspaceId, websiteSalesFormId, websiteSalesActorId } from "../../src/lib/website-sales-ingestion";
 
@@ -117,34 +118,62 @@ export async function startStudioSourceProfileFixture() {
     assert.deepEqual(canonical[0], { id: studio.projectId, workspace_id: studio.workspaceId, division: "REAL_ESTATE_GROWTH",
       data_classification: "NOVALURE_INTERNAL", data_purpose: "crm_sales", status: "active", role: "agent", product_role: "novalure_operator",
       form_id: studio.formId, form_status: "aktiv" });
-    for (const actorId of [studio.actorId, f.operator.userId, f.legacyActor.userId, f.delegatedHuman.userId]) {
-      await f.owner.query(`insert into project_pipeline_permissions(workspace_id,project_id,user_id,can_read,can_edit_deals)
-        values($1,$2,$3,true,true) on conflict(workspace_id,project_id,user_id) do update set can_read=true,can_edit_deals=true`,
-      [studio.workspaceId, studio.projectId, actorId]);
-    }
-    const sourceTaskId = randomUUID(), sourceWorkloadId = randomUUID();
-    await f.owner.query("insert into tasks(id,workspace_id,project_id,owner_user_id,title) values($1,$2,$3,$4,'SYNTHETIC Studio Source registration anchor')",
-      [sourceTaskId, studio.workspaceId, studio.projectId, studio.actorId]);
+    // Identity-only SOURCE setup preserves the canonical project's existing permissions.
+    const sourceWorkloadId = randomUUID();
     const asAutonomousOwner = async <T>(callback: (client: PoolClient) => Promise<T>): Promise<T> => {
       const c = await f.owner.connect();
       const before = await edges(c, CORE);
       try {
         await c.query(`grant ${CORE} to neondb_owner with admin false,inherit false,set true granted by current_user`);
         await c.query(`set role ${CORE}`);
-        return await callback(c); // The real Registrar owns its own transaction.
+        return await callback(c); // The isolated identity seed owns its transaction; no product registrar is supplied.
       } finally {
         await c.query("rollback"); await c.query("reset role");
         await c.query(`revoke ${CORE} from neondb_owner granted by current_user`);
         assert.deepEqual(await edges(c, CORE), before); c.release();
       }
     };
-    const sourceRegistration: AutonomousCrmRegistration = {
-      workloadId: sourceWorkloadId, workloadActorId: studio.actorId, grantId: randomUUID(), actorId: studio.actorId,
-      projectId: studio.projectId, sourceId: sourceTaskId, taskId: randomUUID(), departmentId: "SALES", agentId: "synthetic.studio-source",
-      entity: "Task", scopes: ["crm.tasks.read"], publicKey: f.pair.publicKey.export({ format: "der", type: "spki" }).toString("base64url"),
-      authorityReference: "SYNTHETIC isolated Studio SOURCE principal", expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+    // Fixture-only identity descriptor: not a product registrar or business grant.
+    const sourceIdentity = {
+      workloadId: sourceWorkloadId, workloadActorId: studio.actorId,
+      authorityReference: "SYNTHETIC isolated Studio SOURCE principal",
     };
-    await asAutonomousOwner(c => registerAutonomousCrmAccess(c, sourceRegistration));
+    await asAutonomousOwner(async c => {
+      try {
+        await c.query("begin");
+        const owner = (await c.query(`select count(*)=2 and bool_and(c.relowner=r.oid) as owns_registration,
+          r.rolsuper,r.rolbypassrls,r.rolcanlogin,current_user as registrar,session_user as session_actor
+          from pg_roles r cross join pg_class c join pg_namespace n on n.oid=c.relnamespace
+          where r.rolname=current_user and n.nspname='public'
+            and c.relname in ('crm_autonomous_workloads','crm_autonomous_access_grants')
+          group by r.rolsuper,r.rolbypassrls,r.rolcanlogin`)).rows[0];
+        assert.deepEqual(owner, { owns_registration: true, rolsuper: false, rolbypassrls: false, rolcanlogin: false,
+          registrar: CORE, session_actor: "neondb_owner" });
+        await c.query(`insert into crm_autonomous_workloads(id,identity_id,workspace_id,actor_user_id,issuer,audience,
+          project_id,owner_id,subject,environment,authority_reference)
+          values($1,'EVELYN_CRM_AUTONOMOUS_INTERNAL_IDENTITY',$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+        [sourceWorkloadId, studio.workspaceId, studio.actorId, CRM_MACHINE_ISSUER, CRM_MACHINE_AUDIENCE,
+          CRM_MACHINE_PROJECT_ID, CRM_MACHINE_OWNER_ID, CRM_MACHINE_SUBJECT, CRM_MACHINE_ENVIRONMENT,
+          sourceIdentity.authorityReference]);
+        const identities = (await c.query(`select w.id,w.identity_id,w.workspace_id,w.actor_user_id,w.issuer,w.audience,
+          w.project_id,w.owner_id,w.subject,w.environment,w.authority_reference,w.not_before,
+          w.not_before<=clock_timestamp() as started,w.expires_at,w.revoked_at,w.disabled,w.kill_switch_active,
+          to_jsonb(w)->>'custom_environment_id' as custom_environment_id
+          from crm_autonomous_workloads w where w.id=$1`, [sourceWorkloadId])).rows;
+        assert.equal(identities.length, 1);
+        const { not_before: notBefore, ...identity } = identities[0];
+        assert.ok(notBefore instanceof Date && Number.isFinite(notBefore.valueOf()));
+        assert.deepEqual(identity, { id: sourceWorkloadId, identity_id: "EVELYN_CRM_AUTONOMOUS_INTERNAL_IDENTITY",
+          workspace_id: studio.workspaceId, actor_user_id: studio.actorId, issuer: CRM_MACHINE_ISSUER,
+          audience: CRM_MACHINE_AUDIENCE, project_id: CRM_MACHINE_PROJECT_ID, owner_id: CRM_MACHINE_OWNER_ID,
+          subject: CRM_MACHINE_SUBJECT, environment: CRM_MACHINE_ENVIRONMENT,
+          authority_reference: sourceIdentity.authorityReference, started: true, expires_at: null,
+          revoked_at: null, disabled: false, kill_switch_active: false, custom_environment_id: null });
+        assert.equal((await c.query("select count(*)::int as n from crm_autonomous_access_grants")).rows[0].n, 0,
+          "SOURCE identity must not create a Core business access grant");
+        await c.query("commit");
+      } catch (error) { await c.query("rollback"); throw error; }
+    });
     const receiver = { origin: "https://novalure-synthetic-novalure.vercel.app", deploymentId: "dpl_StudioSourceSynthetic", revision: "a".repeat(40) };
     const runtimeDatabaseUrl = `postgresql://novalure_app@127.0.0.1:${f.db.port}/neondb`;
     runtimePool = new LocalSalesPool({ host: "127.0.0.1", port: f.db.port, database: "neondb", user: "novalure_app", max: 8,
@@ -186,7 +215,7 @@ export async function startStudioSourceProfileFixture() {
       try { await closeLocalTestPool(); }
       finally { try { await runtimePool!.end(); } finally { await f.stop(); } }
     })();
-    return { ...f, studio, runtimePool, runtimeDatabaseUrl, receiver, sourceWorkloadId, sourceTaskId, sourceRegistration,
+    return { ...f, studio, runtimePool, runtimeDatabaseUrl, receiver, sourceWorkloadId, sourceIdentity,
       sourceGrantId: source.sourceGrantId, sourceCredential: source.sourceCredential, registerSource, admitOwnerTest, revokeSource,
       asAutonomousOwner, observedCoreScope: { settingsPresent: true, taskPresent: true, scope: "isolated combined original-source fixture only" }, stop };
   } catch (error) {

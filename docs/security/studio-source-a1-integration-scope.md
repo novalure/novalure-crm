@@ -230,3 +230,17 @@ No stub authenticator, relaxed owner/ACL guard or fake research resource may
 replace the missing business composition. Production SOURCE/issuer objects,
 five registered references and real effect/checkpoint/outbox composition remain
 additional activation dependencies, separate from these source checks.
+
+The isolated SOURCE fixture initializes one synthetic Workload identity under
+the existing protected Core metadata owner and reads back its complete identity,
+OIDC, actor, workspace and enabled-state pins. It creates no Task anchor and no
+Core access grant. The test calls the unchanged database authenticator through
+the ordinary read-only tenant transport and requires exactly that principal;
+runtime metadata-table reads remain denied by the existing ACL/RLS boundaries.
+SOURCE authority comes only from the separate receiver-bound SOURCE grant.
+
+This is fixture initialization, not an identity-only production registrar or
+proof of a supported live registration path. Production must separately bind a
+legitimate existing Workload or its supported operator registration, plus the
+actual SOURCE/issuer authority. No dummy Task or unrelated Task grant can stand
+in for that missing activation evidence.
