@@ -45,8 +45,10 @@ begin
   command_hash:=encode(public.digest(convert_to(p_command_bytes,'UTF8'),'sha256'),'hex');
   perform pg_advisory_xact_lock(hashtextextended('crm-command:'||ws::text||':'||key::text,0));
   select * into g from public.crm_lock_studio_service_delegation(p_principal,p_grant,p_deployment,p_revision);
-  if not found or g.workspace_id<>ws or g.project_id<>project or g.effect_authority_class is distinct from
-      case p_mode when 'read' then 'STUDIO_READ' when 'execute' then 'A1_HOST' else 'A1_RECOVERY' end
+  if not found or g.workspace_id<>ws or g.project_id<>project
+    or(p_mode='read' and g.effect_authority_class is distinct from 'STUDIO_READ')
+    or(p_mode='execute' and g.effect_authority_class is distinct from 'A1_HOST')
+    or(p_mode='reconcile' and g.effect_authority_class is distinct from 'A1_RECOVERY')
     or g.actor_user_id::text is distinct from current_setting('app.actor_id',true)
     or not('crm.studio.intake.confirm'=any(g.scopes))
     or(p_mode='execute' and not('crm.studio.followup.task'=any(g.scopes)))
