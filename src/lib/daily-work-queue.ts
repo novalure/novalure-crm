@@ -1,6 +1,6 @@
 import type { CalendarEvent, Contact, DailyQueueActionSection, Lead, Project, Task, WorkspaceUser } from "@/lib/crm-types";
 import { getCrmSourceLabel, getCrmSystemTextLabel, getCrmTaskPriorityLabel, type LanguageCode } from "@/lib/i18n";
-import { formatTaskDue, taskDueState } from "@/lib/task-due";
+import { formatTaskDue, taskDueState, taskUrgencyReasons } from "@/lib/task-due";
 
 export type DailyWorkItem = {
   id:string; leadId?:string; kind:"newLead"|"hotLead"|"callback"|"meeting"|"overdueTask"|"task";
@@ -25,7 +25,7 @@ export function buildDailyWorkQueue(input:Input):DailyWorkItem[]{
   });
   const tasks=input.tasks.filter(scope).filter(task=>task.status==='open').flatMap<DailyWorkItem>(task=>{
     const due=taskDueState(task.due,input.now,input.timeZone),callback=task.actionType==='callback';
-    if(!due.overdue&&due.group!=='today'&&task.priority!=='Hoch')return [];
+    if(taskUrgencyReasons(task,due).length===0)return [];
     const kind:DailyWorkItem['kind']=callback&&(due.overdue||due.group==='today')?'callback':due.overdue?'overdueTask':'task';
     return [{id:`task:${task.id}`,leadId:task.leadId,kind,title:task.title,meta:compact([formatTaskDue(task.due,input.language,input.timeZone,input.now),task.contactId?contact(task.contactId,task)?.name:undefined,getCrmTaskPriorityLabel(task.priority,input.language)]),
       owner:owner(task.ownerUserId),source:task.origin==='automation'?(de?'Automation':'Automation'):(de?'CRM-Aufgabe':'CRM task'),projectName:project(task.projectId),actionSection:'tasks',rank:(due.overdue?1000:callback?3000:5000)+(task.priority==='Hoch'?0:100)+(due.dueAt?.getTime()??0)/100000000000}];

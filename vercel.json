@@ -2,6 +2,7 @@
   "buildCommand": "npm run build -- --webpack",
   "git": {
     "deploymentEnabled": {
+      "codex/crm-workspace-task-agenda-20261203": false,
       "codex/system-scoped-releases-20261129": false,
       "codex/website-sales-lifecycle-source-20261129": false,
       "codex/website-sales-core-integration-20261129": false,

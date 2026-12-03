@@ -1,6 +1,17 @@
 import type { Task } from "@/lib/crm-types";
 
 export type TaskDueState = { group: "overdue" | "today" | "upcoming" | "undated"; dueAt: Date | null; dateKey: string | null; dateOnly: boolean; dueToday: boolean; overdue: boolean };
+export type TaskUrgencyReason = "overdue" | "due_today" | "high_priority";
+
+/** The existing daily queue rule, shared by its UI and delegated task reads. */
+export function taskUrgencyReasons(task: Pick<Task, "status" | "priority">, due: TaskDueState): TaskUrgencyReason[] {
+  if (task.status !== "open") return [];
+  const reasons: TaskUrgencyReason[] = [];
+  if (due.overdue) reasons.push("overdue");
+  if (due.group === "today") reasons.push("due_today");
+  if (task.priority === "Hoch") reasons.push("high_priority");
+  return reasons;
+}
 const formatters = new Map<string, Intl.DateTimeFormat>();
 function formatter(timeZone: string) {
   let current = formatters.get(timeZone);

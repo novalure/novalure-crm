@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {buildDailyWorkQueue} from '../src/lib/daily-work-queue';
+import {taskDueState,taskUrgencyReasons} from '../src/lib/task-due';
 import type {CalendarEvent,Contact,Lead,Project,Task,WorkspaceUser} from '../src/lib/crm-types';
 const now=new Date('2026-11-04T23:30:00Z');
 const lead={id:'lead',workspaceId:'workspace',projectId:'project',contactId:'contact',source:'Website',type:'Käufer',status:'Neu',score:10,intent:'New property enquiry',nextAction:'Reply personally',receivedAt:'2026-11-04T20:00:00Z',slaDueAt:'2026-11-04T21:00:00Z',assignedToUserId:'owner'} as Lead;
@@ -25,6 +26,19 @@ test('date-only tasks and appointments use the property timezone; canceled and c
  assert.equal(buildDailyWorkQueue(base).find(item=>item.id==='task:task')?.kind,'overdueTask');assert.ok(buildDailyWorkQueue(base).some(item=>item.id==='event:event'));
  assert.equal(buildDailyWorkQueue({...base,timeZone:'Europe/Dublin'}).some(item=>item.id==='event:event'),false);
  base.tasks=[{...task,status:'done'}];base.events=[{...event,status:'abgesagt'}];assert.deepEqual(buildDailyWorkQueue(base),[]);
+});
+
+test('delegated urgency reasons reuse the queue rule, exact deadline and Vienna date boundary',()=>{
+ const reasons=(due:string,priority:Task['priority']='Normal',status:Task['status']='open')=>
+  taskUrgencyReasons({priority,status},taskDueState(due,now,'Europe/Vienna'));
+ assert.deepEqual(reasons('2026-11-04T22:00:00Z','Hoch'),['overdue','high_priority']);
+ assert.deepEqual(reasons('2026-11-05'),['due_today']);
+ assert.deepEqual(reasons('2026-11-05T00:15:00+01:00'),['overdue']);
+ assert.deepEqual(reasons('2026-11-06T09:00:00+01:00','Hoch'),['high_priority']);
+ assert.deepEqual(reasons('invalid'),[]);
+ assert.deepEqual(reasons('','Hoch'),['high_priority']);
+ assert.deepEqual(reasons('2026-11-04','Hoch','done'),[]);
+ assert.equal(taskDueState('2026-11-04T23:30:00Z',now,'Europe/Vienna').dateKey,'2026-11-05');
 });
 test('workspace and project boundaries exclude unrelated records and never resolve another tenant contact or owner',()=>{
  const base=input();base.leads=[{...lead,id:'foreign',workspaceId:'foreign'},{...lead,id:'other-project',projectId:'other'},lead];base.tasks=[];base.events=[];
