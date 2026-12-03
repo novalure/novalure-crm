@@ -105,7 +105,7 @@ test('Core Task V2 installation preserves original owners, setup capability and 
    const response=await handleAutonomousCrmNonexecution(new Request('https://crm.invalid/api/integrations/evelyn/access',{method:'POST',headers:{authorization:`Bearer ${bearer}`,'content-type':'application/json','x-evelyn-close-without-effect':'1','x-evelyn-recovery':`v1.${authority}.${p}.${sign(null,Buffer.from(`${autonomousNonexecutionDomain}.${authority}.${p}`),recovery.privateKey).toString('base64url')}`},body:JSON.stringify(b)}),{pool:db.pool as unknown as TenantPool,machineAuth:auth()});
    const closed=await response.json();assert.equal(response.status,200,JSON.stringify(closed));assert.equal(closed.outcome,'NO_EFFECT');assert.equal((await call(child.grantId,b)).status,409);
   });
-  await t.test("workspace Task access reuses durable authorization, exact signatures, canonical status and receipts", async () => {
+  await t.test("workspace Task access reuses durable authorization, exact signatures, canonical status and receipts", async workspaceTest => {
     const grantId = randomUUID();
     const stage = await owner!.connect();
     try {
@@ -228,7 +228,7 @@ test('Core Task V2 installation preserves original owners, setup capability and 
     assert.deepEqual(audit, [{ operation: "CountOpenTasks", n: 3 }, { operation: "ReadTaskStatus", n: 1 }, { operation: "UpdateTaskStatus", n: 2 }]);
     const receipts = (await db.admin.query("select count(*)::int as n from crm_command_receipts where resource_id=$1", [edit])).rows[0].n;
     assert.equal(receipts, 1);
-    await t.test('ListOpenTasks returns at most eight current scoped rows, minimized fields and durable read-only audits', async () => {
+    await workspaceTest.test('ListOpenTasks returns at most eight current scoped rows, minimized fields and durable read-only audits', async () => {
       const firstCommand = requestBody('ListOpenTasks');
       assert.deepEqual(Object.keys(firstCommand).sort(), ['contractVersion','correlationId','expectedVersion','idempotencyKey','operation','patch']);
       const first = await invoke(firstCommand);
