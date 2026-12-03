@@ -24,17 +24,23 @@ export type FollowupReadGrant = FollowupGrant & { authorityClass: "STUDIO_READ";
 export async function startStudioFollowupProfileFixture() {
   const f = await startStudioSourceProfileFixture();
   try {
-    const coreProfile = async () => (await f.owner.query(`select jsonb_build_object(
-      'workloads',(select jsonb_agg(to_jsonb(w) order by w.id) from crm_autonomous_workloads w),
-      'grants',(select jsonb_agg(to_jsonb(g) order by g.id) from crm_autonomous_access_grants g),
-      'functions',(select jsonb_agg(jsonb_build_array(p.oid,p.proowner,p.proacl,pg_get_functiondef(p.oid)) order by p.oid)
-        from pg_proc p where p.proowner=to_regrole('crm_autonomous_metadata_owner')
-          or p.proname in('crm_lock_workspace_setup','crm_update_workspace_setup')),
-      'owners',(select jsonb_agg(jsonb_build_array(c.oid,c.relowner,c.relrowsecurity,c.relforcerowsecurity,c.relacl) order by c.oid)
-        from pg_class c where c.relname in('crm_autonomous_workloads','crm_autonomous_access_grants','crm_autonomous_access_events')),
-      'legacySource',(select jsonb_agg(to_jsonb(s)-'principal_kind'-'studio_delegation_id' order by s.id)
-        from crm_studio_source_grants s where s.workload_id=$1)
-      ) as profile`, [f.sourceWorkloadId])).rows[0].profile;
+    const coreProfile = async () => {
+      // Each protected registry is read by its existing owner through the
+      // fixture's finite lease, with the original grantor/SET edge restored.
+      const core = await f.asAutonomousOwner(async client => (await client.query(`select jsonb_build_object(
+        'workloads',(select jsonb_agg(to_jsonb(w) order by w.id) from crm_autonomous_workloads w),
+        'grants',(select jsonb_agg(to_jsonb(g) order by g.id) from crm_autonomous_access_grants g),
+        'functions',(select jsonb_agg(jsonb_build_array(p.oid,p.proowner,p.proacl,pg_get_functiondef(p.oid)) order by p.oid)
+          from pg_proc p where p.proowner=to_regrole('crm_autonomous_metadata_owner')
+            or p.proname in('crm_lock_workspace_setup','crm_update_workspace_setup')),
+        'owners',(select jsonb_agg(jsonb_build_array(c.oid,c.relowner,c.relrowsecurity,c.relforcerowsecurity,c.relacl) order by c.oid)
+          from pg_class c where c.relname in('crm_autonomous_workloads','crm_autonomous_access_grants','crm_autonomous_access_events'))
+        ) as profile`)).rows[0].profile);
+      const legacySource = await f.asRole(META, async client => (await client.query(`select
+        jsonb_agg(to_jsonb(s)-'principal_kind'-'studio_delegation_id' order by s.id) as profile
+        from crm_studio_source_grants s where s.workload_id=$1`, [f.sourceWorkloadId])).rows[0].profile);
+      return { ...core, legacySource };
+    };
     const beforeCore = await coreProfile(), install = await f.owner.connect();
     try {
       const schemaAcl = (await install.query("select nspacl from pg_namespace where nspname='public'")).rows[0].nspacl;
