@@ -7,13 +7,13 @@ import { test } from "node:test";
 test("security pins keep Blob2.8 while removing the vulnerable sanitizer, HTTP and nested OIDC dependency trees", async () => {
   const manifest = JSON.parse(await readFile("package.json", "utf8")), lock = JSON.parse(await readFile("package-lock.json", "utf8"));
   assert.equal(manifest.dependencies["@vercel/blob"], "2.8.0"); assert.equal(manifest.dependencies["@vercel/oidc"], "4.0.6");
-  assert.equal(manifest.overrides.dompurify, "3.4.17"); assert.equal(manifest.overrides.undici, "6.29.1");
+  assert.equal(manifest.overrides.dompurify, "3.4.18"); assert.equal(manifest.overrides.undici, "6.29.1");
   const packages = Object.entries(lock.packages);
   assert.ok(packages.some(([key, value]) => key.endsWith("node_modules/@vercel/oidc") && value.version === "4.0.6"));
   for (const [key, value] of packages) {
     if (key.endsWith("node_modules/@vercel/oidc")) assert.equal(value.version, "4.0.6", `unpatched nested OIDC: ${key}`);
     if (key.endsWith("node_modules/@vercel/cli-config")) assert.equal(value.version, "0.3.6");
-    if (key.endsWith("node_modules/dompurify")) assert.equal(value.version, "3.4.17");
+    if (key.endsWith("node_modules/dompurify")) assert.equal(value.version, "3.4.18");
     if (key.endsWith("node_modules/undici")) assert.equal(value.version, "6.29.1");
   }
 });
