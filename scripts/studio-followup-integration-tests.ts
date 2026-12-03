@@ -352,6 +352,73 @@ test("dedicated Studio purpose, current SOURCE and one original internal follow-
       assert.equal((await call(f, envelope(f, unknown, "execute"), f.effectGrant)).body.receipt?.nextTaskId, id);
       assert.deepEqual(await counts(f, unknown), { leads: 1, deals: 0, tasks: 1, receipts: 1, events: 1 });
     });
+    await t.test("Owner-Test admission expiring after the real transport event rolls back every staged effect and nonce", async () => {
+      const coreBefore = await f.coreProfile();
+      const roles = async () => (await f.owner.query(`select roleid,member,grantor,admin_option,inherit_option,set_option
+        from pg_auth_members order by roleid,member,grantor`)).rows;
+      const rolesBefore = await roles();
+      const expiry = (await f.db.admin.query("select clock_timestamp()+interval '5 seconds' as expires_at")).rows[0].expires_at;
+      assert.ok(expiry instanceof Date);
+      const admissionExpiresAt = expiry.toISOString();
+      const late = await accept({ admissionExpiresAt, sourceExpiresAt: future(), delegationExpiresAt: future() });
+      const leadBefore = (await f.db.admin.query("select version,metadata from leads where id=$1", [late.original.leadId])).rows[0];
+      let eventNonce: string | undefined, transportExpiresAt: number | undefined, effectPersisted = false, delayed = false;
+      const pool: TenantPool = { connect: async () => {
+        const client = await f.runtimePool.connect();
+        return { release: client.release.bind(client), query: async (...args: unknown[]) => {
+          const result = await Reflect.apply(client.query, client, args);
+          if (typeof args[0] === "string" && args[0].includes("select public.crm_record_studio_service_nonce(")) {
+            assert.equal(result.rows[0].recorded, true);
+            const values = args[1]; assert.ok(Array.isArray(values));
+            assert.equal(typeof values[3], "number"); transportExpiresAt = values[3];
+          }
+          if (typeof args[0] === "string" && args[0].includes("select public.crm_studio_followup(")) {
+            assert.equal(result.rows[0].result.persisted, true);
+            assert.equal(result.rows[0].result.status, "COMMITTED");
+            assert.equal(typeof result.rows[0].result.receipt.nextTaskId, "string");
+            effectPersisted = true;
+          }
+          if (typeof args[0] === "string" && args[0].includes("select public.crm_record_studio_service_event(")) {
+            assert.equal(delayed, false);
+            assert.equal(result.rows[0].recorded, true, "The native transport-event INSERT really succeeded inside the still-open transaction");
+            const values = args[1];
+            assert.ok(Array.isArray(values)); assert.equal(values[0], f.effectGrant.delegationId);
+            assert.equal(typeof values[1], "string"); eventNonce = values[1];
+            assert.equal(effectPersisted, true); assert.ok(transportExpiresAt);
+            await client.query("select pg_sleep(greatest(0,extract(epoch from $1::timestamptz-clock_timestamp()))+0.02)", [admissionExpiresAt]);
+            // Read protected registry rows through the existing finite metadata
+            // lease, never by granting the runtime login private-table access.
+            const lifetime = await f.asMetadataOwner(async metadata => (await metadata.query(`select s.owner_test_expires_at<=clock_timestamp() as admission_expired,
+              s.expires_at>clock_timestamp() as source_current,to_timestamp($4::double precision)>clock_timestamp() as signature_current,
+              reader.expires_at>clock_timestamp() as read_current,host.expires_at>clock_timestamp() as effect_current,
+              recovery.expires_at>clock_timestamp() as recovery_current
+              from crm_studio_source_grants s
+              join crm_studio_service_delegations reader on reader.id=s.studio_delegation_id
+              join crm_studio_service_delegations host on host.id=$2
+              join crm_studio_service_delegations recovery on recovery.id=$3 where s.id=$1`,
+            [late.grant.sourceGrantId, f.effectGrant.delegationId, f.recoveryGrant.delegationId, transportExpiresAt])).rows[0]);
+            assert.deepEqual(lifetime, { admission_expired: true, source_current: true, signature_current: true,
+              read_current: true, effect_current: true, recovery_current: true });
+            delayed = true;
+          }
+          return result;
+        } };
+      } } as unknown as TenantPool;
+      const rejected = await call(f, envelope(f, late, "execute"), f.effectGrant, pool);
+      assert.equal(delayed, true, "The request reached the real event after valid initial admission and business SQL");
+      assert.ok(eventNonce); assert.equal(rejected.status, 403, JSON.stringify(rejected.body));
+      assert.equal(rejected.body.code, "STUDIO_SOURCE_TRANSFER_UNCONFIRMED");
+      assert.deepEqual((await f.db.admin.query("select version,metadata from leads where id=$1", [late.original.leadId])).rows[0], leadBefore);
+      assert.deepEqual(await counts(f, late), { leads: 1, deals: 0, tasks: 0, receipts: 0, events: 0 });
+      const rolledBack = await f.asMetadataOwner(async client => (await client.query(`select
+        (select count(*)::int from crm_studio_service_nonces where grant_id=$1 and nonce=$2) as nonces,
+        (select count(*)::int from crm_studio_service_events where grant_id=$1 and nonce=$2) as transport_events`,
+      [f.effectGrant.delegationId, eventNonce])).rows[0]);
+      assert.deepEqual(rolledBack, { nonces: 0, transport_events: 0 });
+      assert.equal((await f.db.admin.query("select count(*)::int as n from audit_logs where entity_id=$1 and action='studio.followup.confirm'", [late.original.leadId])).rows[0].n, 0);
+      assert.deepEqual(await f.coreProfile(), coreBefore);
+      assert.deepEqual(await roles(), rolesBefore);
+    });
     await t.test("current SOURCE/delegation revoke and actual TTL expiry stop fresh operations", async () => {
       const revoked = await accept();
       await f.asMetadataOwner(async client => { await client.query("update crm_studio_source_grants set revoked_at=clock_timestamp() where id=$1", [revoked.grant.sourceGrantId]); });

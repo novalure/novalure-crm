@@ -99,6 +99,17 @@ export async function handleStudioFollowupMachine(request: Request, input: unkno
         const source = await tx.queryOne<{ matched: boolean }>(`select public.crm_lock_studio_service_source_grant($1::uuid,$2::uuid,$3,$4) as matched`,
           [principal.id, body.request.execution.sourceGrantId, target.deployment, target.revision]);
         if (!source?.matched) deny();
+        // The one-case Owner-Test admission may expire before its enclosing
+        // SOURCE grant. Revalidate it after a late transport-event lock wait,
+        // too. The stored receipt decides live/test; a caller cannot choose it.
+        const original = body.request.command.original;
+        const transfer = await tx.queryOne<{ matched: boolean }>(`select
+          public.crm_studio_source_transfer_matches($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid,$6::integer,$7,$8::uuid,$9::uuid,$10,$11,'live',$12::timestamptz)
+          or public.crm_studio_source_transfer_matches($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid,$6::integer,$7,$8::uuid,$9::uuid,$10,$11,'test',$12::timestamptz) as matched`,
+          [principal.id, body.request.execution.sourceGrantId, principal.workspace_id, studioEnquiryCrmProject,
+            original.operationId, original.revision, original.payloadHash, original.leadId, original.submissionId,
+            target.deployment, target.revision, original.acceptedAt]);
+        if (transfer?.matched !== true) deny("STUDIO_SOURCE_TRANSFER_UNCONFIRMED");
         return verifySignature(proof, grant, body, now());
       };
       const transport = await current();
