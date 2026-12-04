@@ -57,11 +57,11 @@ async function sourceCall(f: Fixture, source: SourceGrant, body: unknown) {
     body: JSON.stringify(body) }), { ...auth(), env: verifierEnv(f, "unused@example.invalid"), pool: f.runtimePool as unknown as TenantPool });
   return { status: response.status, body: await response.json() as SourceReply };
 }
-async function sourceMatches(f: Fixture, source: SourceGrant, c: Intake, mode: "live" | "test") {
+async function sourceMatches(f: Fixture, source: SourceGrant, c: Intake, mode: "live" | "test", projectId = f.studio.projectId) {
   const rows = await withPublicSubmissionTransaction({ actorId: f.studio.actorId, workspaceId: f.studio.workspaceId },
     () => queryRows<{ matched: boolean }>(`select public.crm_studio_source_transfer_matches(
       $1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid,$6::integer,$7,$8::uuid,$9::uuid,$10,$11,$12,$13::timestamptz) as matched`,
-    [source.workloadId, source.sourceGrantId, f.studio.workspaceId, f.studio.projectId, c.original.operationId,
+    [source.workloadId, source.sourceGrantId, f.studio.workspaceId, projectId, c.original.operationId,
       c.original.revision, c.original.payloadHash, c.leadId, c.submissionId, f.receiver.deploymentId, f.receiver.revision,
       mode, c.acceptedAt]), { readOnly: false, pool: f.runtimePool as unknown as TenantPool });
   assert.equal(rows.length, 1);
@@ -281,6 +281,62 @@ test("canonical Studio intake and SOURCE proof are real; Sales remains blocked a
       assert.deepEqual(await originalRow(f, primary), before); assert.deepEqual(await workspaceCounts(f), counts);
       assert.deepEqual(await chainCounts(f, primary), { leads: 1, deals: 0, tasks: 0 });
     });
+  } finally {
+    try { await closeLocalTestPool(); }
+    finally {
+      try { await f.stop(); }
+      finally {
+        for (const key of ["NODE_ENV", "CRM_LOCAL_TEST_DATABASE", "DATABASE_URL", "NOVALURE_ABUSE_SECRET", "VERCEL_DEPLOYMENT_ID", "VERCEL_GIT_COMMIT_SHA"]) {
+          if (previous[key] === undefined) delete process.env[key]; else process.env[key] = previous[key];
+        }
+      }
+    }
+  }
+});
+
+test("Studio sequence lease returns to its grantor and preserves the trigger and project fence", { timeout: 240_000 }, async () => {
+  const previous = { ...process.env }, f = await startStudioSourceProfileFixture();
+  try {
+    Object.assign(process.env, { NODE_ENV: "test", CRM_LOCAL_TEST_DATABASE: "1", DATABASE_URL: f.runtimeDatabaseUrl,
+      NOVALURE_ABUSE_SECRET: "SYNTHETIC-isolated-studio-abuse-secret", VERCEL_DEPLOYMENT_ID: f.receiver.deploymentId,
+      VERCEL_GIT_COMMIT_SHA: f.receiver.revision });
+    const owner = "crm_website_sales_metadata_owner", tableOwner = "neondb_owner";
+    const { granted, revoked } = f.sequenceLeaseEvidence;
+    assert.deepEqual({ ...granted, acl: undefined }, { currentUser: owner, sessionUser: tableOwner,
+      functionOwner: owner, tableOwner, acl: undefined });
+    assert.equal(granted.acl.length, 2);
+    assert.ok(granted.acl.some(a => a.grantor === owner && a.grantee === tableOwner && a.privilege === "EXECUTE" && !a.grantable));
+    assert.deepEqual(revoked, { currentUser: tableOwner, sessionUser: tableOwner, functionOwner: owner, tableOwner,
+      acl: [{ grantor: owner, grantee: owner, privilege: "EXECUTE", grantable: false }] });
+    assert.equal((await f.owner.query("select has_function_privilege(current_user,'public.crm_studio_source_sequence()','EXECUTE') as allowed")).rows[0].allowed, false);
+
+    const snapshot: StudioEnquirySnapshot = { schemaVersion: "studio-enquiry-snapshot-v1", conversationId: randomUUID(),
+      confirmedAt: new Date().toISOString(), consent: { privacy: true, policyVersion: "studio-enquiry-2026-10-19" },
+      files: [], websites: [], syntheticTest: false, brief: { values: { goals: "SYNTHETIC grantor regression",
+        name: "SYNTHETIC sequence lease", email: `sequence-${randomUUID()}@example.invalid`, contactMethod: "email" },
+        summary: "SYNTHETIC isolated trigger and project-boundary regression", openQuestions: [] } };
+    const original = parseStudioEnquiryRequest({ version: "studio-enquiry-v1", action: "reserve", operationId: randomUUID(),
+      revision: 1, payloadHash: studioEnquiryHash(JSON.stringify(snapshot)), snapshot });
+    const source = await f.registerSource();
+    assert.equal((await executeStudioEnquiry(original)).status, "reserved");
+    const final = { ...original, action: "finalize" as const }, result = await executeStudioEnquiry(final);
+    assert.equal(result.status, "transmitted");
+    if (result.status !== "transmitted") throw new Error("Original accepted receipt missing");
+    const row = (await f.db.admin.query(`select t.lead_id,t.submission_id,s.contact_id,t.source_seq::text,
+      to_char(t.accepted_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as accepted_at,
+      r.source_seq::text as receipt_source_seq from studio_enquiry_transfers t
+      join form_submissions s on s.workspace_id=t.workspace_id and s.id=t.submission_id
+      join crm_studio_source_receipts r on r.workspace_id=t.workspace_id and r.operation_id=t.operation_id
+      where t.workspace_id=$1 and t.operation_id=$2`, [f.studio.workspaceId, original.operationId])).rows[0];
+    assert.ok(row && /^[1-9][0-9]*$/.test(row.source_seq));
+    assert.equal(row.receipt_source_seq, row.source_seq);
+    assert.equal(row.lead_id, result.receipt.crmLeadId); assert.equal(row.submission_id, result.receipt.formSubmissionId);
+    const intake: Intake = { original, final, source, contactId: String(row.contact_id), leadId: String(row.lead_id),
+      submissionId: String(row.submission_id), acceptedAt: String(row.accepted_at), verification: null };
+    assert.equal(await sourceMatches(f, source, intake, "live"), true);
+    assert.notEqual(f.projectId, f.studio.projectId);
+    assert.equal(await sourceMatches(f, source, intake, "live", f.projectId), false);
+    assert.deepEqual(await chainCounts(f, intake), { leads: 1, deals: 0, tasks: 0 });
   } finally {
     try { await closeLocalTestPool(); }
     finally {

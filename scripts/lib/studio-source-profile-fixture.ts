@@ -14,6 +14,20 @@ const SETUP = "crm_workspace_setup_owner", CORE = "crm_autonomous_metadata_owner
 const sql = (name: string) => readFile(`migrations/staged/${name}.sql`, "utf8");
 const edges = async (c: PoolClient, role: string) => (await c.query(
   "select roleid,member,grantor,admin_option,inherit_option,set_option from pg_auth_members where roleid=$1::regrole order by member,grantor", [role])).rows;
+type SequenceLeaseObservation = {
+  currentUser: string; sessionUser: string; functionOwner: string; tableOwner: string;
+  acl: { grantor: string; grantee: string; privilege: string; grantable: boolean }[];
+};
+const sequenceLeaseObservation = async (c: PoolClient): Promise<SequenceLeaseObservation> => (await c.query(`
+  select jsonb_build_object('currentUser',current_user::text,'sessionUser',session_user::text,
+    'functionOwner',pg_get_userbyid(p.proowner)::text,'tableOwner',pg_get_userbyid(t.relowner)::text,
+    'acl',(select jsonb_agg(jsonb_build_object('grantor',pg_get_userbyid(a.grantor)::text,
+      'grantee',pg_get_userbyid(a.grantee)::text,'privilege',a.privilege_type,'grantable',a.is_grantable)
+      order by a.grantor,a.grantee,a.privilege_type,a.is_grantable)
+      from aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a)) as observation
+  from pg_proc p cross join pg_class t
+  where p.oid='public.crm_studio_source_sequence()'::regprocedure
+    and t.oid='public.studio_enquiry_transfers'::regclass`)).rows[0].observation;
 // These values exercise the unchanged target guards only inside this existing
 // disposable loopback database. They are not native Neon/provider evidence.
 const target = { projectId: "misty-cloud-70835427", branchId: "br-spring-night-alyu48yp" };
@@ -86,6 +100,7 @@ export async function startStudioSourceProfileFixture() {
     originalTables = (await f.owner.query("select oid from pg_class where relnamespace='public'::regnamespace and relkind='r' order by oid")).rows.map((r: { oid: number }) => r.oid);
     originalFunctions = (await f.owner.query("select oid from pg_proc where pronamespace='public'::regnamespace and prokind in('f','p') order by oid")).rows.map((r: { oid: number }) => r.oid);
     const stage = await f.owner.connect();
+    let sequenceLeaseGranted!: SequenceLeaseObservation, sequenceLeaseRevoked!: SequenceLeaseObservation;
     try {
       const before = await originalProfile(stage, []);
       const metaEdges = await edges(stage, META);
@@ -97,8 +112,10 @@ export async function startStudioSourceProfileFixture() {
       await stage.query(`grant create on schema public to ${META}`);
       await stage.query(`set local role ${META}`);
       await stage.query(await sql("evelyn_studio_source"));
+      sequenceLeaseGranted = await sequenceLeaseObservation(stage);
       await stage.query("reset role");
       await stage.query(await sql("evelyn_studio_source_finalize"));
+      sequenceLeaseRevoked = await sequenceLeaseObservation(stage);
       await stage.query(`revoke create on schema public from ${META}`);
       await stage.query(`revoke ${META} from neondb_owner granted by current_user`);
       assert.deepEqual(await edges(stage, META), metaEdges);
@@ -217,6 +234,7 @@ export async function startStudioSourceProfileFixture() {
     })();
     return { ...f, studio, runtimePool, runtimeDatabaseUrl, receiver, sourceWorkloadId, sourceIdentity,
       sourceGrantId: source.sourceGrantId, sourceCredential: source.sourceCredential, registerSource, admitOwnerTest, revokeSource,
+      sequenceLeaseEvidence: { granted: sequenceLeaseGranted, revoked: sequenceLeaseRevoked },
       asAutonomousOwner, observedCoreScope: { settingsPresent: true, taskPresent: true, scope: "isolated combined original-source fixture only" }, stop };
   } catch (error) {
     try { await runtimePool?.end(); } finally { await f.stop(); }
