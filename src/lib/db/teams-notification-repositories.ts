@@ -906,6 +906,7 @@ export async function queueLeadSlaOverdueAlerts(input: {
         and l.sla_due_at is not null
         and l.sla_due_at < now()
         and l.status <> 'Archiviert'
+        and (l.metadata #>> '{websiteSales,syntheticTest}') is distinct from 'true'
         and not exists (
           select 1
           from teams_notification_jobs tn
@@ -1147,6 +1148,7 @@ export async function queueLeadSlaDueSoonAlerts(input: {
         and l.sla_due_at >= now()
         and l.sla_due_at <= now() + interval '2 hours'
         and l.status <> 'Archiviert'
+        and (l.metadata #>> '{websiteSales,syntheticTest}') is distinct from 'true'
         and not exists (
           select 1
           from teams_notification_jobs tn

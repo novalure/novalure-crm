@@ -876,6 +876,7 @@ export async function queueGoogleLeadSlaOverdueAlerts(input: {
         and l.sla_due_at is not null
         and l.sla_due_at < now()
         and l.status <> 'Archiviert'
+        and (l.metadata #>> '{websiteSales,syntheticTest}') is distinct from 'true'
         and not exists (
           select 1
           from google_notification_jobs gn

@@ -9,9 +9,10 @@ import {
 import { executeOfferCommand } from "@/lib/db/offer-repositories";
 import { parseOfferContent, OfferValidationError } from "@/lib/offer-workflow";
 import { decideWebsiteInvestment, qualifyWebsiteProspect, type WebsiteProspectQualification } from "@/lib/website-prospect";
-import { websiteSalesActorAuthority } from "@/lib/website-sales-machine-authority";
+import { websiteSalesActorAuthority, websiteSalesStudioAuthority } from "@/lib/website-sales-machine-authority";
+import { assertStudioAcceptedTransfer, type StudioTransferBinding } from "@/lib/studio-source-reader";
 import { websiteSalesOfferInvalidated, withWebsiteSalesOfferRevision } from "./website-sales-offer-evidence";
-import { attachWebsiteSalesInbound, lockWebsiteSalesInboundDeal } from "./website-sales-inbound-repository";
+import { attachWebsiteSalesInbound, lockWebsiteSalesInboundDeal, attachWebsiteSalesStudioInbound, lockWebsiteSalesStudioInbound } from "./website-sales-inbound-repository";
 
 export const websiteSalesIrelandContract = "website-sales-ireland-v1";
 export const websiteSalesIrelandPath = "/api/crm/website-sales";
@@ -30,6 +31,7 @@ export type WebsiteSalesIrelandCommand = {
   payload: Record<string, unknown>;
 };
 type Scope = { projectId: string; companyId: string; locationId: string };
+export type WebsiteSalesStudioTransferReference = Omit<StudioTransferBinding, "workspaceId" | "crmProjectId"> & { sourceGrantId: string; acceptedAt: string };
 type LocationRow = {
   id: string; workspaceId: string; projectId: string; companyId: string; locationKey: string;
   countryCode: "IE"; address: string; sourceUrl: string; sourceReference: string; version: number;
@@ -71,7 +73,24 @@ function qualification(raw: unknown): WebsiteProspectQualification {
   try { return qualifyWebsiteProspect(raw, new Date().toISOString()); }
   catch { return fail("INVALID_PROSPECT", 400); }
 }
-function validateCommand(raw: WebsiteSalesIrelandCommand): WebsiteSalesIrelandCommand {
+export function websiteSalesStudioTransferReference(value: unknown): WebsiteSalesStudioTransferReference {
+  if (!value || typeof value !== "object" || Array.isArray(value)) fail("INVALID_STUDIO_TRANSFER", 400);
+  const fields = value as Record<string, unknown>;
+  assertCrmFields(fields, ["sourceGrantId", "operationId", "revision", "payloadHash", "leadId", "submissionId", "acceptedAt"]);
+  for (const field of ["sourceGrantId", "operationId", "leadId", "submissionId"] as const) assertCrmUuid(fields[field], field);
+  if (!Number.isSafeInteger(fields.revision) || Number(fields.revision) < 1 || Number(fields.revision) > 2147483647 ||
+    typeof fields.payloadHash !== "string" || !/^[a-f0-9]{64}$/.test(fields.payloadHash) ||
+    (typeof fields.acceptedAt !== "string" ||
+      !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(fields.acceptedAt) ||
+      !Number.isFinite(Date.parse(fields.acceptedAt)) || new Date(fields.acceptedAt).toISOString() !== fields.acceptedAt)) fail("INVALID_STUDIO_TRANSFER", 400);
+  return fields as WebsiteSalesStudioTransferReference;
+}
+async function assertCurrentStudioTransfer(tx: TenantTransaction, session: AppSession, scope: Scope, transfer: WebsiteSalesStudioTransferReference) {
+  const { sourceGrantId, ...proof } = transfer;
+  return assertStudioAcceptedTransfer(tx, { ...proof, workspaceId: session.workspaceId, crmProjectId: scope.projectId },
+    websiteSalesStudioAuthority(session, scope, sourceGrantId));
+}
+export function validateWebsiteSalesIrelandCommand(raw: WebsiteSalesIrelandCommand): WebsiteSalesIrelandCommand {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) fail("INVALID_REQUEST", 400);
   assertCrmFields(raw as unknown as Record<string, unknown>, ["contractVersion", "operation", "projectId", "companyId", "locationId", "locationVersion", "expectedVersion", "idempotencyKey", "correlationId", "payload", "allocationProof"]);
   if (raw.contractVersion !== websiteSalesIrelandContract || !["register_location", "observe", "qualify", "prepare_offer", "stop"].includes(raw.operation)) fail("INVALID_REQUEST", 400);
@@ -89,8 +108,9 @@ function validateCommand(raw: WebsiteSalesIrelandCommand): WebsiteSalesIrelandCo
     } else {
       assertExpectedVersion(raw.expectedVersion);
       if (raw.locationVersion !== undefined) fail("UNKNOWN_FIELD", 400);
-      assertCrmFields(raw.payload, raw.operation === "qualify" ? ["contactId", "opportunitySummary", "nextAction", "expectedEvidenceDigest"]
+      assertCrmFields(raw.payload, raw.operation === "qualify" ? ["contactId", "opportunitySummary", "nextAction", "expectedEvidenceDigest", "studioTransfer"]
         : raw.operation === "prepare_offer" ? ["content", "expectedEvidenceDigest"] : ["reason", "sourceReference"]);
+      if (raw.operation === "qualify" && raw.payload.studioTransfer !== undefined) websiteSalesStudioTransferReference(raw.payload.studioTransfer);
     }
   }
   if(raw.allocationProof!==undefined)salesAllocationProofSchema.parse(raw.allocationProof);
@@ -203,7 +223,7 @@ async function updateWorkflow(tx: TenantTransaction, context: CrmCommandContext,
 
 /** Shared exact command identity for execution and effect-free receipt lookup. */
 export function websiteSalesIrelandCommandInput(session: AppSession, raw: WebsiteSalesIrelandCommand) {
-  const input = validateCommand(raw);
+  const input = validateWebsiteSalesIrelandCommand(raw);
   const machine = websiteSalesActorAuthority(session, input, input.operation);
   return { operation: `website_sales.ireland.${input.operation}`, projectId: input.projectId,
     resourceId: input.locationId ?? input.companyId, expectedVersion: input.expectedVersion,
@@ -216,19 +236,28 @@ export async function reconcileWebsiteSalesIrelandCommand(session: AppSession, r
   const command = websiteSalesIrelandCommandInput(session, raw);
   return withCrmCommandPreflight(session, command, async (tx, fresh) => {
     await company(tx, fresh, raw);
+    const studioTransfer = raw.operation === "qualify" && raw.payload.studioTransfer !== undefined
+      ? websiteSalesStudioTransferReference(raw.payload.studioTransfer) : null;
+    const studioScope = { projectId: raw.projectId, companyId: raw.companyId, locationId: raw.locationId! };
+    if (studioTransfer) await assertCurrentStudioTransfer(tx, fresh, studioScope, studioTransfer);
     const receipt = await reconcileCrmCommand<{ location: LocationRow; workflow: unknown; canContact: false }>(fresh, command, options);
-    if (receipt.status === "NOT_FOUND") return receipt;
+    if (receipt.status === "NOT_FOUND") {
+      if (studioTransfer) await assertCurrentStudioTransfer(tx, fresh, studioScope, studioTransfer);
+      return receipt;
+    }
     // Registration receipts also bind their generated location to the still-current company.
     const scope = { projectId: raw.projectId, companyId: raw.companyId,
       locationId: raw.locationId ?? receipt.data.location.id };
     const currentData = await view(tx, fresh, scope);
+    if (studioTransfer) await assertCurrentStudioTransfer(tx, fresh, studioScope, studioTransfer);
     return { ...receipt, currentData };
   }, options);
 }
 
 /** Existing sessions or the dedicated verified Sales contract; one canonical CRM transaction. */
-async function runWebsiteSalesIrelandCommandImpl(session: AppSession, raw: WebsiteSalesIrelandCommand, options: TenantTransactionOptions = {}) {
-  const input = validateCommand(raw);
+async function runWebsiteSalesIrelandCommandImpl(session: AppSession, raw: WebsiteSalesIrelandCommand, options: TenantTransactionOptions = {},
+  registerQualificationCheck?: (check: () => void) => void) {
+  const input = validateWebsiteSalesIrelandCommand(raw);
   const command = websiteSalesIrelandCommandInput(session, input);
   return withCrmCommandPreflight(session, command, async (tx, fresh) => {
     const canonicalCompany = await company(tx, fresh, input);
@@ -253,6 +282,10 @@ async function runWebsiteSalesIrelandCommandImpl(session: AppSession, raw: Websi
     const scope: Scope = { projectId: input.projectId, companyId: input.companyId, locationId: input.locationId! };
     // A location lock serializes different idempotency keys for the same physical branch.
     const registered = await location(tx, fresh, scope, true);
+    const studioTransfer = input.operation === "qualify" && input.payload.studioTransfer !== undefined
+      ? websiteSalesStudioTransferReference(input.payload.studioTransfer) : null;
+    const confirmedSubmission = studioTransfer ? await assertCurrentStudioTransfer(tx, fresh, scope, studioTransfer) : null;
+    let checkNewQualification: (() => void) | undefined;
     const result = await executeCrmCommand(fresh, command, async (commandTx, context) => {
       const row = await workflow(commandTx, fresh, scope, true);
       if (input.operation === "observe") {
@@ -296,7 +329,12 @@ async function runWebsiteSalesIrelandCommandImpl(session: AppSession, raw: Websi
           if (input.operation === "qualify") {
             if (row.status !== "OBSERVED") fail("INVALID_WORKFLOW_STATE");
             const contactId = assertCrmUuid(input.payload.contactId, "contactId");
-            const inbound = await lockWebsiteSalesInboundDeal(commandTx, fresh, scope, contactId);
+            if (confirmedSubmission && confirmedSubmission.contactId !== contactId) fail("STUDIO_INBOUND_CONTACT_CONFLICT");
+            const inbound = studioTransfer && confirmedSubmission
+              ? await lockWebsiteSalesStudioInbound(commandTx, fresh, scope, contactId, studioTransfer.leadId, confirmedSubmission.dealId)
+              : await lockWebsiteSalesInboundDeal(commandTx, fresh, scope, contactId);
+            // A generic research delegation cannot silently adopt a Studio intake without its source authority.
+            if (fresh.serviceIdentity && inbound && !studioTransfer) fail("STUDIO_TRANSFER_REQUIRED", 403);
             const contact = await commandTx.queryOne<{ id: string; consent: string }>(`select id,consent_label as consent from contacts where workspace_id=$1 and project_id=$2 and organization_id=$3 and id=$4 and archived_at is null for update`,
             [fresh.workspaceId, scope.projectId, scope.companyId, contactId]);
             if (!contact) fail("CONTACT_SCOPE_DENIED", 403);
@@ -306,20 +344,33 @@ async function runWebsiteSalesIrelandCommandImpl(session: AppSession, raw: Websi
             const summary = text(input.payload.opportunitySummary, 2000, "OPPORTUNITY_SUMMARY");
             const nextAction = text(input.payload.nextAction, 1000, "NEXT_ACTION");
             const stage = await qualifiedPipelineStage(commandTx, fresh, scope.projectId);
-            const leadId = inbound?.leadId ?? randomUUID(), dealId = inbound?.dealId ?? randomUUID(), taskId = randomUUID();
+            const leadId = inbound?.leadId ?? randomUUID(), taskId = randomUUID();
+            let dealId = inbound?.dealId ?? randomUUID();
             const provenance = JSON.stringify({ websiteSalesWorkflowId: row.id, companyId: scope.companyId, locationId: scope.locationId,
               observationId: row.observationId, evidenceDigest: current.evidenceDigest, contactBasis: "NONE", outboundEnabled: false,
+              ...(studioTransfer && confirmedSubmission ? { studioTransferOperationId: studioTransfer.operationId,
+                websiteSales: { syntheticTest: confirmedSubmission.syntheticTest } } : {}),
               websiteSalesPipeline: { pipelineId: stage.pipelineId, stageId: stage.id, stageName: stage.name } });
-            if (inbound) await attachWebsiteSalesInbound(commandTx, fresh, scope, contactId, inbound, provenance);
+            if (studioTransfer && confirmedSubmission && inbound) {
+              checkNewQualification = () => {
+                const effective = qualification(row.prospect);
+                if (effective.status !== "READY" || effective.evidenceDigest !== current.evidenceDigest) fail("CURRENT_EVIDENCE_REQUIRED");
+              };
+              checkNewQualification();
+              const qualifiedInbound = await attachWebsiteSalesStudioInbound(commandTx, fresh, scope, contactId, inbound, provenance,
+                { name: `Studio enquiry: ${summary}`.slice(0, 240), stage: stage.name, nextAction });
+              dealId = qualifiedInbound.dealId;
+            } else if (inbound) await attachWebsiteSalesInbound(commandTx, fresh, scope, contactId, inbound, provenance);
             else await commandTx.execute(`insert into leads(id,workspace_id,project_id,contact_id,assigned_to_user_id,source,type,status,score,intent,next_action,sales_qualification,metadata,division)
               values($1,$2,$3,$4,$5,'Website Sales Ireland research','Website','Qualifiziert',0,$6,$7,$8::jsonb,$9::jsonb,'WEB_DESIGN')`,
             [leadId, fresh.workspaceId, scope.projectId, contactId, fresh.userId, summary, nextAction,
               JSON.stringify({ source: "website-sales-ireland-v1", evidenceDigest: current.evidenceDigest, path: current.input.path, qualification: "research_only", scoreBasis: "NOT_COMPUTED" }), provenance]);
-            if (!inbound?.dealId) await commandTx.execute(`insert into deals(id,workspace_id,project_id,contact_id,organization_id,owner_user_id,lead_id,name,stage,source,next_action,metadata,division)
+            if (!studioTransfer && !inbound?.dealId) await commandTx.execute(`insert into deals(id,workspace_id,project_id,contact_id,organization_id,owner_user_id,lead_id,name,stage,source,next_action,metadata,division)
               values($1,$2,$3,$4,$5,$6,$7,$8,$11,'Website Sales Ireland research',$9,$10::jsonb,'WEB_DESIGN')`,
             [dealId, fresh.workspaceId, scope.projectId, contactId, scope.companyId, fresh.userId, leadId, `${canonicalCompany.name}: Website Ireland`.slice(0, 240), nextAction, provenance, stage.name]);
             await commandTx.execute(`insert into tasks(id,workspace_id,project_id,contact_id,lead_id,owner_user_id,title,priority,status,metadata)
-              values($1,$2,$3,$4,$5,$6,$7,'Normal','open',$8::jsonb)`, [taskId, fresh.workspaceId, scope.projectId, contactId, leadId, fresh.userId, `Internal research review: ${nextAction}`.slice(0, 500), provenance]);
+              values($1,$2,$3,$4,$5,$6,$7,'Normal','open',$8::jsonb)`, [taskId, fresh.workspaceId, scope.projectId, contactId, leadId, fresh.userId,
+              `${studioTransfer ? "Internal Studio review" : "Internal research review"}: ${nextAction}`.slice(0, 500), provenance]);
             await updateWorkflow(commandTx, context, row, "status='QUALIFIED',contact_id=$6,lead_id=$7,deal_id=$8,next_task_id=$9", [contactId, leadId, dealId, taskId]);
           } else {
             if (row.status !== "QUALIFIED") fail("INVALID_WORKFLOW_STATE");
@@ -366,11 +417,19 @@ async function runWebsiteSalesIrelandCommandImpl(session: AppSession, raw: Websi
     }, options);
     // Stored receipt replay skips the callback. Re-evaluate current scope, evidence, reply and opt-out state
     // before returning a result; an old receipt never resurrects historical workflow readiness.
-    return { ...result, data: await view(tx, fresh, scope, registered) };
+    const data = await view(tx, fresh, scope, registered);
+    if (studioTransfer && confirmedSubmission) {
+      const currentSubmission = await assertCurrentStudioTransfer(tx, fresh, scope, studioTransfer);
+      if (currentSubmission.contactId !== confirmedSubmission.contactId || currentSubmission.dealId !== confirmedSubmission.dealId ||
+        currentSubmission.syntheticTest !== confirmedSubmission.syntheticTest) fail("STUDIO_INBOUND_CHANGED");
+    }
+    checkNewQualification?.();
+    if (checkNewQualification) registerQualificationCheck?.(checkNewQualification);
+    return { ...result, data };
   }, options);
 }
 
-export async function runWebsiteSalesIrelandCommand(session:AppSession,raw:WebsiteSalesIrelandCommand,options:TenantTransactionOptions={}){
+export async function runWebsiteSalesIrelandCommand(session:AppSession,raw:WebsiteSalesIrelandCommand,options:TenantTransactionOptions={},registerQualificationCheck?:(check:()=>void)=>void){
  if(raw.operation==="register_location")return runWebsiteSalesIrelandCommandImpl(session,raw,options);
- return withCrmRead(session,(tx,fresh)=>withSalesAllocationFence(tx,fresh,{projectId:raw.projectId,companyId:raw.companyId,locationId:raw.locationId!},"workflow",raw as unknown as Record<string,unknown>,()=>runWebsiteSalesIrelandCommandImpl(fresh,raw,options)),options);
+ return withCrmRead(session,(tx,fresh)=>withSalesAllocationFence(tx,fresh,{projectId:raw.projectId,companyId:raw.companyId,locationId:raw.locationId!},"workflow",raw as unknown as Record<string,unknown>,()=>runWebsiteSalesIrelandCommandImpl(fresh,raw,options,registerQualificationCheck)),options);
 }

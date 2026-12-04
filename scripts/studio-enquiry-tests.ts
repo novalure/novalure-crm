@@ -8,7 +8,7 @@ import { startLocalSalesDb, applySalesSchema } from "./lib/local-sales-db.mjs";
 import { closeLocalTestPool } from "../src/lib/db/local-test-transport";
 import { queryOne, queryRows, withPublicSubmissionTransaction } from "../src/lib/db/client";
 import { websiteSalesActorId, websiteSalesWorkspaceId } from "../src/lib/website-sales-ingestion";
-import { buildStudioEnquirySignature, parseStudioEnquiryRequest, studioEnquiryHash, studioEnquiryRecipientsAllowed,
+import { StudioEnquiryError, buildStudioEnquirySignature, parseStudioEnquiryRequest, studioEnquiryHash, studioEnquiryRecipientsAllowed,
   verifyStudioEnquirySignature, verifyStudioSyntheticTestProof, studioEnquiryRequestOriginAllowed,
   type StudioEnquiryRequest, type StudioEnquirySnapshot } from "../src/lib/studio-enquiry-contract";
 import { executeStudioEnquiry, studioEnquiryPrivateStore, studioEnquiryTargetVerified, studioEnquiryTargets, studioEnquiryProductionBinding,
@@ -17,6 +17,7 @@ import { deleteDatabaseMedia, hasCompleteMediaReferenceVisibility } from "../src
 import { findWorkspaceMediaAsset, type MediaAsset } from "../src/lib/media-store";
 import type { TenantPool } from "../src/lib/db/tenant-client";
 import { POST as enquiryPost } from "../src/app/api/public/website-sales/enquiry/route";
+import { verifyStudioOwnerTestRequest, type StudioOwnerTestVerification } from "../src/lib/studio-owner-test-proof";
 
 let db: Awaited<ReturnType<typeof startLocalSalesDb>>;
 let pdf: Buffer;
@@ -148,6 +149,22 @@ function productionConfiguration() {
     NOVALURE_PRIVATE_BLOB_STORE_ID: "store_publicqa", NOVALURE_PRIVATE_BLOB_READ_WRITE_TOKEN: "vercel_blob_rw_publicqa_synthetic-only" };
 }
 
+function ownerTestPayload() {
+  const value = snapshot(false); value.consent.policyVersion = "studio-enquiry-2026-10-19";
+  return withAction(request(value), "finalize");
+}
+function ownerTestInput(payload: StudioEnquiryRequest, nowMs = Date.now()) {
+  const rawBody = JSON.stringify(payload), timestamp = String(Math.floor(nowMs / 1000));
+  const proof = timestamp + "." + createHmac("sha256", secret)
+    .update(`novalure-studio-synthetic-test-v1.${timestamp}.${payload.operationId}.${qaEmail}`, "utf8").digest("base64url");
+  return { payload, rawBody, nowMs, env: { ...productionConfiguration(), NOVALURE_STUDIO_SYNTHETIC_TEST_EMAIL: qaEmail },
+    request: new Request("https://www.novalure-crm.app/api/public/website-sales/enquiry", { method: "POST", body: rawBody,
+      headers: { "content-type": "application/json", "idempotency-key": payload.operationId,
+        "x-novalure-timestamp": timestamp, "x-novalure-signature": buildStudioEnquirySignature(rawBody, timestamp, secret),
+        "x-studio-origin": "https://novalurestudio.ie", "x-studio-project-id": "prj_ktiCTisS9QmWy4vkHLO8HG3BrhQp",
+        "x-studio-synthetic-test-proof": proof } }) };
+}
+
 test("Production binding pins release, projects, public origins, actual database coordinates, signing secret and private store", () => {
   const env = productionConfiguration(); assert.ok(studioEnquiryProductionBinding(env));
   const protectedFields = ["VERCEL", "VERCEL_ENV", "VERCEL_PROJECT_ID", "VERCEL_GIT_COMMIT_SHA", "STUDIO_PUBLIC_ENQUIRY_RELEASE_SHA",
@@ -175,7 +192,7 @@ test("real snapshots cannot use Preview allowlists; Production synthetic proof i
   assert.equal(verifyStudioSyntheticTestProof(r, proof(r.operationId, "other@example.invalid"), env), false);
   assert.equal(verifyStudioSyntheticTestProof(r, proof(r.operationId, qaEmail, "1000000000"), env), false);
   assert.equal(verifyStudioSyntheticTestProof(r, null, env), false);
-  assert.equal(verifyStudioSyntheticTestProof(r, proof(r.operationId), { ...env, STUDIO_ENQUIRY_SIGNING_SECRET: "other-synthetic-signing-secret-123456789" }), false);
+  assert.equal(verifyStudioSyntheticTestProof(r, proof(r.operationId), { ...env, STUDIO_ENQUIRY_SIGNING_SECRET: randomUUID() }), false);
   r.snapshot.syntheticTest = false; r.payloadHash = studioEnquiryHash(JSON.stringify(r.snapshot));
   assert.equal(parseStudioEnquiryRequest(r).snapshot.syntheticTest, false);
   assert.equal(studioEnquiryRecipientsAllowed(r.snapshot), false);
@@ -717,3 +734,85 @@ for (const scenario of ["same-email", "same-phone", "conflicting-identifiers", "
     }
   });
 }
+
+test("Owner-Test acceptance stores one DB-attested immutable proof and never renews it on original replay", async (t) => {
+  const missing = ownerTestPayload();
+  await executeStudioEnquiry(withAction(missing,'reserve'));
+  const missingContext = verifyStudioOwnerTestRequest(ownerTestInput(missing)); assert.ok(missingContext);
+  const beforeMissing = await counts();
+  const isOwnerError = (code:string) => (error:unknown) => {
+    let cause=error;
+    for(let depth=0;depth<6 && cause instanceof Error;depth++) {
+      if(cause instanceof StudioEnquiryError)return cause.code===code;
+      cause=cause.cause;
+    }
+    return false;
+  };
+  await assert.rejects(executeStudioEnquiry(missing,{ownerTestContext:missingContext}),isOwnerError('owner_test_schema_unavailable'));
+  assert.deepEqual(await counts(),beforeMissing,'Absent optional proof schema cannot publish a new Owner-Test lead');
+  const legacy = accepted(await executeStudioEnquiry(missing));
+  const installation = await db.admin.connect();
+  try {
+    await installation.query('begin');
+    await installation.query(await readFile('migrations/staged/studio_owner_test_proof.sql','utf8'));
+    await installation.query('commit');
+  } catch(error) { await installation.query('rollback');throw error; }
+  finally { installation.release(); }
+  const legacyBefore=(await db.admin.query('select to_jsonb(t) as original from studio_enquiry_transfers t where operation_id=$1',[missing.operationId])).rows[0].original;
+  assert.equal(legacyBefore.owner_test_verification,null,'The additive stage never backfills earlier accepted rows');
+  assert.deepEqual(accepted(await executeStudioEnquiry(missing,{ownerTestContext:missingContext})),legacy);
+  assert.deepEqual((await db.admin.query('select to_jsonb(t) as original from studio_enquiry_transfers t where operation_id=$1',[missing.operationId])).rows[0].original,legacyBefore);
+
+  const payload=ownerTestPayload();
+  await executeStudioEnquiry(withAction(payload,'reserve'));
+  const input=ownerTestInput(payload), context=verifyStudioOwnerTestRequest(input);assert.ok(context);
+  const beforeAcceptance=await counts();
+  const receipt=accepted(await executeStudioEnquiry(payload,{ownerTestContext:context}));
+  const original=async()=>(await db.admin.query<{proof:StudioOwnerTestVerification;acceptedAtMs:string;row:unknown}>(
+    `select owner_test_verification as proof,(extract(epoch from accepted_at)*1000)::text as "acceptedAtMs",to_jsonb(t) as row
+      from studio_enquiry_transfers t where operation_id=$1`,[payload.operationId])).rows[0];
+  const first=await original(), proof=first.proof;
+  assert.deepEqual(Object.keys(proof).sort(),['authorityReference','checkedAtMs','ingressExpiresAtMs','proofId','verifiedAtMs']);
+  assert.equal(proof.authorityReference,`studio-owner-test-v1:${proof.proofId}`);
+  for(const time of [proof.checkedAtMs,proof.verifiedAtMs,proof.ingressExpiresAtMs]) assert.equal(Number.isSafeInteger(time),true);
+  assert.equal(proof.checkedAtMs,input.nowMs);
+  assert.ok(proof.verifiedAtMs>=Number(first.acceptedAtMs));
+  assert.ok(proof.checkedAtMs<=proof.verifiedAtMs && proof.verifiedAtMs<proof.ingressExpiresAtMs);
+  assert.ok(proof.ingressExpiresAtMs<=Number(input.request.headers.get('x-novalure-timestamp'))*1000+300000);
+  assert.ok(proof.ingressExpiresAtMs<=proof.checkedAtMs+300000);
+  const afterAcceptance=await counts();
+  assert.equal(afterAcceptance.leads,beforeAcceptance.leads+1);
+  assert.equal(afterAcceptance.form_submissions,beforeAcceptance.form_submissions+1);
+  assert.equal(afterAcceptance.tasks,beforeAcceptance.tasks);assert.equal(afterAcceptance.deals,beforeAcceptance.deals);
+  assert.deepEqual(accepted(await executeStudioEnquiry(payload,{ownerTestContext:context})),receipt);
+  assert.deepEqual(accepted(await executeStudioEnquiry(withAction(payload,'status'))),receipt);
+  const freshContext=verifyStudioOwnerTestRequest(ownerTestInput(payload));assert.ok(freshContext);
+  assert.deepEqual(accepted(await executeStudioEnquiry(payload,{ownerTestContext:freshContext})),receipt);
+  assert.deepEqual(await original(),first,'Fresh signatures cannot re-mint or extend an accepted proof');
+  const lateClock=t.mock.method(Date,'now',()=>proof.ingressExpiresAtMs+60000);
+  try {
+    assert.deepEqual(accepted(await executeStudioEnquiry(payload,{ownerTestContext:context})),receipt);
+    assert.deepEqual(accepted(await executeStudioEnquiry(withAction(payload,'status'))),receipt);
+    assert.deepEqual(await original(),first,'The durable attestation survives the old ingress freshness window');
+  } finally { lateClock.mock.restore(); }
+  assert.deepEqual(await counts(),afterAcceptance,'All original replays remain effect free');
+  await assert.rejects(db.admin.query(`update studio_enquiry_transfers set owner_test_verification=$2::jsonb where operation_id=$1`,
+    [payload.operationId,JSON.stringify({...proof,ingressExpiresAtMs:proof.ingressExpiresAtMs+1000})]),/immutable/i);
+  assert.deepEqual(await original(),first);
+
+  const late=ownerTestPayload();await executeStudioEnquiry(withAction(late,'reserve'));
+  const lateInput=ownerTestInput(late), lateContext=verifyStudioOwnerTestRequest(lateInput);assert.ok(lateContext);
+  const pendingBefore=await counts(), expiredClock=t.mock.method(Date,'now',()=>lateInput.nowMs+300001);
+  try { await assert.rejects(executeStudioEnquiry(late,{ownerTestContext:lateContext}),isOwnerError('owner_test_proof_expired')); }
+  finally { expiredClock.mock.restore(); }
+  assert.deepEqual(await counts(),pendingBefore,'A late first finalize cannot publish CRM records');
+  assert.deepEqual((await db.admin.query('select state,owner_test_verification as proof from studio_enquiry_transfers where operation_id=$1',[late.operationId])).rows[0],{state:'reserved',proof:null});
+  const now=Date.now(), fakeId=randomUUID();
+  const fake={proofId:fakeId,authorityReference:`studio-owner-test-v1:${fakeId}`,checkedAtMs:now,verifiedAtMs:now,ingressExpiresAtMs:now+60000};
+  for(const invalid of [{...fake,extra:true},{...fake,checkedAtMs:now+0.5},{...fake,ingressExpiresAtMs:now-1},{...fake,proofId:'not-a-uuid'}]) {
+    await assert.rejects(db.admin.query(`update studio_enquiry_transfers set state='accepted',lead_id=$2,submission_id=$3,
+      accepted_at=date_trunc('milliseconds',clock_timestamp()),owner_test_verification=$4::jsonb where operation_id=$1`,
+      [late.operationId,receipt.crmLeadId,receipt.formSubmissionId,JSON.stringify(invalid)]));
+  }
+  assert.deepEqual((await db.admin.query('select state,owner_test_verification as proof from studio_enquiry_transfers where operation_id=$1',[late.operationId])).rows[0],{state:'reserved',proof:null});
+});

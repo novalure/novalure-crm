@@ -5,6 +5,7 @@ import { persistWebsiteFormSubmission } from "@/lib/db/form-repositories";
 import { hasExpectedMediaMagicBytes } from "@/lib/media-security";
 import { workspaceImageQuotaBytes } from "@/lib/media-store";
 import { studioEnquiryCandidateBinding } from "@/lib/studio-enquiry-candidate";
+import { assertStudioOwnerTestContext, createStudioOwnerTestVerification, type StudioOwnerTestContext } from "@/lib/studio-owner-test-proof";
 import { websiteSalesActorId, websiteSalesFormId, websiteSalesWorkspaceId } from "@/lib/website-sales-ingestion";
 import { StudioEnquiryError, studioEnquiryBranch, studioEnquiryHash, studioEnquiryProject,
   studioEnquiryProductionOrigin, studioEnquiryStudioOrigin, studioEnquiryStudioProject, studioEnquiryCrmProject,
@@ -248,7 +249,8 @@ async function persistTarget(target: EnquiryTarget, file: StudioEnquiryFile, req
     [request.operationId, websiteSalesWorkspaceId, target.sourceId, target.variant, target.assetId, target.sha256, file.originalSha256]);
 }
 /** Only server-owned validated requests enter here; material text never selects actions or scope. */
-export async function executeStudioEnquiry(request: StudioEnquiryRequest, { store }: { store?: EnquiryPrivateStore } = {}) {
+export async function executeStudioEnquiry(request: StudioEnquiryRequest,
+  { store, ownerTestContext }: { store?: EnquiryPrivateStore; ownerTestContext?: StudioOwnerTestContext | null } = {}) {
   const row = await loadTransfer(request, request.action === "reserve");
   if (row.state === "accepted") return transmitted(row);
   // Text-only enquiries and accepted replays require no object-store capability.
@@ -279,6 +281,24 @@ export async function executeStudioEnquiry(request: StudioEnquiryRequest, { stor
     const completed = await withPublicSubmissionTransaction(scope, async () => {
       const current = await lockedTransfer(request);
       if (current.state === "accepted") return current;
+      if (ownerTestContext) {
+        // Legacy reads and ordinary submissions do not reference the optional
+        // stage. Only a genuinely verified new Owner-Test acceptance needs it.
+        assertStudioOwnerTestContext(ownerTestContext, request);
+        const installed = await queryOne<{ ready: boolean }>(`select exists(
+          select 1 from pg_attribute a join pg_class c on c.oid=a.attrelid
+          where a.attrelid='public.studio_enquiry_transfers'::regclass and a.attname='owner_test_verification'
+            and not a.attisdropped and a.atttypid='jsonb'::regtype and not a.attnotnull
+            and exists(select 1 from pg_trigger t join pg_proc p on p.oid=t.tgfoid
+              where t.tgrelid=c.oid and t.tgname='studio_enquiry_owner_test_verification' and t.tgenabled='O'
+                and not t.tgisinternal and t.tgtype=23 and p.proowner=c.relowner and not p.prosecdef
+                and p.proconfig=array['search_path=pg_catalog, public']
+                and p.oid=to_regprocedure('public.studio_enquiry_owner_test_verification()'))
+            and exists(select 1 from pg_constraint k where k.conrelid=c.oid
+              and k.conname='studio_enquiry_owner_test_verification_check' and k.contype='c' and k.convalidated)
+        ) as ready`);
+        if (!installed?.ready) throw new StudioEnquiryError("owner_test_schema_unavailable", 503);
+      }
       await queryRows("select pg_advisory_xact_lock(hashtextextended($1,0))", [`studio-enquiry-media-quota:${websiteSalesWorkspaceId}`]);
       const usage = await queryOne<{ bytes: string }>("select coalesce(sum(size_bytes),0)::text as bytes from media_assets where workspace_id=$1", [websiteSalesWorkspaceId]);
       const uniqueTargets = [...new Map(current.targets.map(t => [t.assetId,t])).values()];
@@ -300,9 +320,15 @@ export async function executeStudioEnquiry(request: StudioEnquiryRequest, { stor
       const lead = await queryOne<{ id: string }>(`update leads set metadata=metadata || jsonb_build_object('studioEnquiry',$3::jsonb)
         where workspace_id=$1::uuid and id=$2::uuid returning id`, [websiteSalesWorkspaceId, persisted.ids.leadId, JSON.stringify(confirmation)]);
       if (!lead) throw new StudioEnquiryError("crm_persistence_unconfirmed", 503);
-      const accepted = await queryOne<Transfer>(`update studio_enquiry_transfers set state='accepted',lead_id=$3::uuid,
-        submission_id=$4::uuid,accepted_at=now() where workspace_id=$1::uuid and operation_id=$2::uuid returning ${selection}`,
-        [websiteSalesWorkspaceId, request.operationId, persisted.ids.leadId, persisted.ids.submissionId]);
+      const ownerVerification = ownerTestContext ? createStudioOwnerTestVerification(ownerTestContext, request) : null;
+      const accepted = ownerVerification
+        ? await queryOne<Transfer>(`update studio_enquiry_transfers set state='accepted',lead_id=$3::uuid,
+          submission_id=$4::uuid,accepted_at=date_trunc('milliseconds',clock_timestamp()),owner_test_verification=$5::jsonb
+          where workspace_id=$1::uuid and operation_id=$2::uuid returning ${selection}`,
+          [websiteSalesWorkspaceId, request.operationId, persisted.ids.leadId, persisted.ids.submissionId, JSON.stringify(ownerVerification)])
+        : await queryOne<Transfer>(`update studio_enquiry_transfers set state='accepted',lead_id=$3::uuid,
+          submission_id=$4::uuid,accepted_at=now() where workspace_id=$1::uuid and operation_id=$2::uuid returning ${selection}`,
+          [websiteSalesWorkspaceId, request.operationId, persisted.ids.leadId, persisted.ids.submissionId]);
       if (!accepted) throw new StudioEnquiryError("crm_persistence_unconfirmed", 503);
       return accepted;
     });

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { executeStudioEnquiry, studioEnquiryTargetVerified } from "@/lib/studio-enquiry";
 import { studioEnquiryCandidateRequestAllowed } from "@/lib/studio-enquiry-candidate";
+import { verifyStudioOwnerTestRequest } from "@/lib/studio-owner-test-proof";
 import { StudioEnquiryError, parseStudioEnquiryRequest, studioEnquiryMaxBodyBytes,
   studioEnquiryRecipientsAllowed, verifyStudioEnquirySignature, verifyStudioSyntheticTestProof,
   studioEnquiryRequestOriginAllowed, studioEnquiryStudioOrigin, studioEnquiryStudioProject,
@@ -11,7 +12,8 @@ export const maxDuration = 60;
 const headers = { "cache-control": "private, no-store", "x-content-type-options": "nosniff" };
 const failure = (status: number, error: string) => NextResponse.json({ error }, { status, headers });
 const safeErrors = new Set(["invalid_enquiry", "contact_required", "enquiry_not_reserved", "enquiry_conflict", "files_not_copied",
-  "copied_file_mismatch", "private_storage_unavailable", "workspace_storage_limit", "crm_persistence_unconfirmed"]);
+  "copied_file_mismatch", "private_storage_unavailable", "workspace_storage_limit", "crm_persistence_unconfirmed",
+  "owner_test_schema_unavailable", "owner_test_proof_expired", "synthetic_test_not_authorized"]);
 
 export async function POST(request: Request) {
   if (!request.headers.get("content-type")?.toLowerCase().startsWith("application/json")) return failure(415, "unsupported_content_type");
@@ -54,7 +56,8 @@ export async function POST(request: Request) {
       }
     }
     if (!await studioEnquiryTargetVerified()) return failure(503, "studio_qa_target_unverified");
-    const result = await executeStudioEnquiry(payload);
+    const ownerTestContext = verifyStudioOwnerTestRequest({ request, rawBody: raw, payload });
+    const result = await executeStudioEnquiry(payload, { ownerTestContext });
     return NextResponse.json(result, { headers, status: result.status === "transmitted" ? 202 : 200 });
   } catch (error) {
     let cause: unknown = error;

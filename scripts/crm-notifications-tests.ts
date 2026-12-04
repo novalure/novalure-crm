@@ -11,6 +11,20 @@ import { getProductRoleCapabilities } from "../src/lib/product-model";
 import { defaultCrmNotificationPreferences, parseCrmNotificationPreferences } from "../src/lib/crm-notifications";
 import { loadCrmNotifications, markCrmNotificationsRead, prepareCrmNotificationDigest, saveCrmNotificationPreferences } from "../src/lib/db/crm-notifications-repository";
 
+async function actualLeadSlaSelect(file: string, functionName: string) {
+  const source = await readFile(file, "utf8"), signature = `export async function ${functionName}(`;
+  const start = source.indexOf(signature);
+  assert.notEqual(start, -1, `Missing production selector ${functionName}`);
+  const end = source.indexOf("\nexport ", start + signature.length);
+  const body = source.slice(start, end === -1 ? undefined : end);
+  const selected = body.match(/const rows = await queryRows<LeadAlertRow>\(\s*`([^`]+)`\s*,\s*\[input\.session\.workspaceId,\s*input\.limit \?\? 25\]/);
+  assert.ok(selected, `Production selector ${functionName} changed; do not substitute a mirrored query`);
+  const sql = selected[1];
+  assert.match(sql, /^\s*select\b/i);
+  assert.doesNotMatch(sql, /\$\{/, "Only the actual parameterized SELECT is admitted by this fixture");
+  return sql;
+}
+
 test("notification preferences accept only actual in-app categories and a valid timezone", () => {
   const defaults = defaultCrmNotificationPreferences(); assert.equal(parseCrmNotificationPreferences(defaults).categories.expose_opened, false);
   assert.throws(() => parseCrmNotificationPreferences({ ...defaults, email: true }));
@@ -29,8 +43,15 @@ test("personal notifications persist reads, deduplicate changes and keep empty/u
     await db.admin.query("insert into contacts(id,workspace_id,project_id,name,role) values($1,$2,$3,'Synthetic buyer','Käufer')", [contact, ws, project]);
     await db.admin.query("insert into leads(id,workspace_id,project_id,contact_id,assigned_to_user_id,source,type,status) values($1,$2,$3,$4,$5,'Website','Käufer','Neu')", [lead, ws, project, contact, owner]);
     await db.admin.query("insert into leads(workspace_id,project_id,contact_id,assigned_to_user_id,source,type,status,received_at,metadata) values($1,$2,$3,$4,'Website','Käufer','Neu',now(),'{\"websiteSales\":{\"syntheticTest\":true}}'),($1,$2,$3,$4,'Website','Käufer','Neu',now()-interval '9 days','{}')", [ws, project, contact, owner]);
-    await db.admin.query("insert into tasks(id,workspace_id,project_id,owner_user_id,title,due_at,status) values($1,$2,$3,$4,'Synthetic due task',now()-interval '1 hour','open')", [task, ws, project, owner]);
+    const expiredAcceptance = { verifiedAt: "2000-01-01T00:00:00.000Z", expiresAt: "2000-01-01T00:01:00.000Z" };
+    const studioMarker = { websiteSales: { syntheticTest: true } }, expiredStudioMarker = { websiteSales: { syntheticTest: true, acceptance: expiredAcceptance } };
+    await db.admin.query("insert into tasks(id,workspace_id,project_id,owner_user_id,title,due_at,status,metadata) values($1,$2,$3,$4,'Synthetic due task',now()-interval '1 hour','open',$5::jsonb)", [task, ws, project, owner, JSON.stringify({ websiteSales: { syntheticTest: false, acceptance: expiredAcceptance } })]);
     await db.admin.query("insert into tasks(workspace_id,project_id,owner_user_id,title,due_at,status) values($1,$2,$3,'Synthetic completed task',now(),'done'),($1,$2,$3,'Synthetic future task',now()+interval '10 days','open')", [ws, project, owner]);
+    await db.admin.query(`insert into tasks(workspace_id,project_id,owner_user_id,title,due_at,status,metadata) values
+      ($1,$2,$3,'Studio follow-up',now()-interval '1 hour','open',$4::jsonb),
+      ($1,$2,$3,'Studio follow-up',now()+interval '1 hour','open',$5::jsonb),
+      ($1,$2,$3,'Onboarding follow-up',now()-interval '1 hour','open',$6::jsonb)`,
+    [ws, project, owner, JSON.stringify(studioMarker), JSON.stringify(expiredStudioMarker), JSON.stringify({ onboardingExample: { synthetic: true } })]);
     await db.admin.query("insert into property_units(id,workspace_id,project_id,unit_number) values($1,$2,$3,'SYNTHETIC-UNIT')", [unit, ws, project]);
     await db.admin.query("insert into property_reservations(id,workspace_id,project_id,unit_id,contact_id,buyer_lead_id,status,expires_at) values($1,$2,$3,$4,$5,$6,'hold',now()+interval '1 hour')", [reservation, ws, project, unit, contact, lead]);
     const session = { authenticated: true, userId: owner, workspaceId: ws, workspaceName: "Synthetic notifications", name: "Synthetic", email: `notification-${owner}@example.invalid`, role: "owner", productRole: "customer_owner", permissions: getRolePermissions("owner"), productPermissions: getProductRoleCapabilities("customer_owner"), source: "database" } as AppSession;
@@ -39,8 +60,41 @@ test("personal notifications persist reads, deduplicate changes and keep empty/u
     await t.test("inbox derives only due/active signals and advertises unavailable sources honestly", async () => {
       const state = await run((tx, scoped) => loadCrmNotifications(tx, scoped, project));
       assert.equal(state.unread, 3); assert.deepEqual(new Set(state.items.map((item) => item.category)), new Set(["new_lead", "task_due", "reservation_deadline"]));
+      assert.deepEqual(state.items.filter((item) => item.category === "task_due").map((item) => item.sourceId), [task], "The permanent Studio marker excludes tasks even after acceptance expires; ordinary and onboarding behavior is preserved");
       assert.equal(state.features.expose_opened, false); assert.equal(state.features.automation_issue, false); assert.equal(state.features.publication_issue, false); assert.equal(state.delivery.email, "not_connected");
       const repeated = await run((tx, scoped) => loadCrmNotifications(tx, scoped, project)); assert.deepEqual(repeated.items.map((item) => item.key), state.items.map((item) => item.key));
+    });
+    await t.test("actual Teams and Google SLA selectors exclude marked Studio leads permanently without queueing", async () => {
+      const overdue = randomUUID(), dueSoon = randomUUID();
+      const fixtures = [
+        { id: overdue, overdue: true, metadata: {} },
+        { id: dueSoon, overdue: false, metadata: { websiteSales: { syntheticTest: false } } },
+        { id: randomUUID(), overdue: true, metadata: studioMarker },
+        { id: randomUUID(), overdue: false, metadata: studioMarker },
+        { id: randomUUID(), overdue: true, metadata: expiredStudioMarker },
+        { id: randomUUID(), overdue: false, metadata: expiredStudioMarker },
+      ];
+      // Old received_at keeps these selector-only rows out of the existing new-lead digest.
+      for (const fixture of fixtures) await db.admin.query(`insert into leads
+        (id,workspace_id,project_id,contact_id,assigned_to_user_id,source,type,status,intent,received_at,sla_due_at,metadata)
+        values($1,$2,$3,$4,$5,'Novalure Studio Form','Website','Neu','Studio follow-up',now()-interval '9 days',
+          case when $6::boolean then now()-interval '1 hour' else now()+interval '1 hour' end,$7::jsonb)`,
+      [fixture.id, ws, project, contact, owner, fixture.overdue, JSON.stringify(fixture.metadata)]);
+      const queues = async () => (await db.admin.query(`select
+        (select count(*)::int from teams_notification_jobs) as teams,
+        (select count(*)::int from google_notification_jobs) as google`)).rows[0];
+      const before = await queues();
+      for (const [file, functionName, expectedId] of [
+        ["src/lib/db/teams-notification-repositories.ts", "queueLeadSlaOverdueAlerts", overdue],
+        ["src/lib/db/teams-notification-repositories.ts", "queueLeadSlaDueSoonAlerts", dueSoon],
+        ["src/lib/db/google-notification-repositories.ts", "queueGoogleLeadSlaOverdueAlerts", overdue],
+      ]) {
+        // This is a selector/containment check through the existing fixture admin,
+        // not a runtime-authority claim. Never invoke a provider queue function.
+        const selected = await db.admin.query<{ id: string }>(await actualLeadSlaSelect(file, functionName), [ws, 25]);
+        assert.deepEqual(selected.rows.map((row) => row.id), [expectedId], functionName);
+      }
+      assert.deepEqual(await queues(), before, "Reading production selectors creates no provider jobs");
     });
     await t.test("unchanged data creates no repeated or empty digest and retries return the same record", async () => {
       const requestId = randomUUID(), first = await run((tx, scoped) => prepareCrmNotificationDigest(tx, scoped, project, requestId));

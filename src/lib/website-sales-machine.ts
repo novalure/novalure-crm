@@ -7,6 +7,7 @@ import {executeWebsiteSalesConversationCommand,readWebsiteSalesConversation,reco
 import { compactWebsiteSalesOperationsReceipt } from "./website-sales-operations-receipt";
 import {websiteSalesConversationContract,type SalesConversationCommand} from "./website-sales-conversation-types";
 import "server-only";
+import { handleStudioFollowupMachine } from "./studio-followup-machine";
 import { createPublicKey, randomUUID, verify } from "node:crypto";
 import { ZodError } from "zod";
 import type { AppSession } from "./auth/session";
@@ -19,7 +20,9 @@ import { CrmMachineAuthError, getCrmMachineBearer, verifyCrmMachineToken, type C
 import { readKnowledgeJson } from "./knowledge-center/http";
 import { KnowledgeCenterError } from "./knowledge-center/policy";
 import { getWebsiteSalesIrelandWorkflow, reconcileWebsiteSalesIrelandCommand, runWebsiteSalesIrelandCommand,
-  websiteSalesIrelandCommandInput, websiteSalesIrelandContract, type WebsiteSalesIrelandCommand } from "./db/website-sales-ireland-repositories";
+  websiteSalesIrelandCommandInput, websiteSalesIrelandContract, validateWebsiteSalesIrelandCommand,
+  websiteSalesStudioTransferReference, type WebsiteSalesIrelandCommand } from "./db/website-sales-ireland-repositories";
+import { assertStudioAcceptedTransfer } from "./studio-source-reader";
 import { withWebsiteSalesMachineAuthority, type WebsiteSalesMachineAuthority } from "./website-sales-machine-authority";
 import { executeWebsiteSalesStudioCommand, parseWebsiteSalesStudioCommand, readWebsiteSalesStudio,
   reconcileWebsiteSalesStudioCommand, websiteSalesStudioCommandInput } from "./db/website-sales-studio-repositories";
@@ -58,6 +61,10 @@ type Grant = { id: string; workload_id: string; workspace_id: string; actor_user
 type Principal = { id: string; workspace_id: string; identity_id: string };
 const grantSql = "select * from public.crm_lock_website_sales_machine_grant($1::uuid,$2::uuid)";
 const principalSql = "select * from public.crm_authenticate_website_sales_workload($1,$2,$3,$4,$5,$6::uuid,$7)";
+const sourceWorkloadSql = "select id,workspace_id,identity_id from public.crm_authenticate_autonomous_workload($1,$2,$3,$4,$5,$6::uuid,$7)";
+function isStudioSourceWorkload(principal: Principal | undefined | null, workspaceId: string): principal is Principal {
+  return principal?.identity_id === "EVELYN_CRM_AUTONOMOUS_INTERNAL_IDENTITY" && principal.workspace_id === workspaceId;
+}
 const uuidV4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 function denied(code = "SALES_ACCESS_DENIED", status = 403): never { throw new CrmCommandError(code, code, status); }
 function object(value: unknown): Record<string, unknown> {
@@ -87,6 +94,7 @@ function parseRequest(value: unknown): WebsiteSalesMachineRequest {
       parseWebsiteSalesLifecycleCommand(request);
     }
     if(body.target==="autonomy"){if(request.contractVersion===websiteSalesAdvisoryContract)parseWebsiteSalesAdvisoryCommand(request);else if(request.contractVersion===websiteSalesCommerceContract)parseWebsiteSalesCommerceCommand(request);else if(request.contractVersion===websiteSalesEnablementContract)parseWebsiteSalesEnablementCommand(request);else if(request.contractVersion===websiteSalesConversationContract)parseWebsiteSalesConversationCommand(request);else parseSalesOperationsCommand(request);}
+    if (body.target === undefined || body.target === "workflow") validateWebsiteSalesIrelandCommand(request as WebsiteSalesIrelandCommand);
     // The canonical repository validates the exact operation-specific command before transaction entry.
   }
   if(body.target==="autonomy"){
@@ -171,6 +179,13 @@ export async function handleWebsiteSalesMachine(request: Request, options: Websi
       || request.headers.has("cookie") || request.headers.has("origin")) denied("SALES_ACCESS_DENIED", 401);
     const bearer = getCrmMachineBearer(request.headers);
     if (!bearer) denied("SALES_ACCESS_DENIED", 401);
+    const raw = await readKnowledgeJson(request, ["contractVersion", "target", "operation", "request"], 131072);
+    // The existing Company-based Studio contract remains unchanged. This exact
+    // discriminator enters its own closed principal/delegation/purpose path.
+    const candidate = raw as { target?: unknown; request?: { command?: { contractVersion?: unknown } } };
+    if (candidate?.target === "studio" && candidate.request?.command?.contractVersion === "crm-studio-followup-v1") {
+      return handleStudioFollowupMachine(request, raw, options);
+    }
     const claims = await verifyCrmMachineToken(bearer, options.machineAuth);
     const principals = await queryAuthenticationRows<Principal>(principalSql,
       [claims.issuer, claims.audience, claims.projectId, claims.ownerId, claims.subject, claims.workspaceId, claims.environment], options);
@@ -179,7 +194,7 @@ export async function handleWebsiteSalesMachine(request: Request, options: Websi
     const principal = principals[0]!;
     if (principal.workspace_id !== claims.workspaceId) denied();
     const delegation = parseDelegation(request.headers.get("x-evelyn-delegation"));
-    const body = parseRequest(await readKnowledgeJson(request, ["contractVersion", "target", "operation", "request"], 131072));
+    const body = parseRequest(raw);
     const grant = (await queryAuthenticationRows<Grant>(grantSql, [principal.id, delegation.grantId], options))[0];
     if (!grant || grant.workspace_id !== claims.workspaceId) denied();
     bind(grant, body);
@@ -192,6 +207,16 @@ export async function handleWebsiteSalesMachine(request: Request, options: Websi
     }
     const now = () => options.machineAuth?.now ?? new Date();
     const nonce = verifyDelegation(delegation, grant, body, now());
+    const studioTransfer = (body.target === undefined || body.target === "workflow") && body.operation !== "read" &&
+      body.request.operation === "qualify" && body.request.payload.studioTransfer !== undefined
+      ? websiteSalesStudioTransferReference(body.request.payload.studioTransfer) : null;
+    const identityBinding = [claims.issuer, claims.audience, claims.projectId, claims.ownerId, claims.subject, claims.workspaceId, claims.environment];
+    let sourcePrincipal: Principal | undefined;
+    if (studioTransfer) {
+      const sources = await queryAuthenticationRows<Principal>(sourceWorkloadSql, identityBinding, options);
+      if (sources.length !== 1 || !isStudioSourceWorkload(sources[0], claims.workspaceId)) denied("STUDIO_SOURCE_WORKLOAD_REQUIRED");
+      sourcePrincipal = sources[0]!;
+    }
     const original = body.request;
     for (const [header, field] of [["x-correlation-id", "correlationId"], ["idempotency-key", "idempotencyKey"]] as const) {
       if (request.headers.has(header) && request.headers.get(header) !== (original as unknown as Record<string, unknown>)[field]) denied("METADATA_MISMATCH", 400);
@@ -220,17 +245,29 @@ export async function handleWebsiteSalesMachine(request: Request, options: Websi
           for(const originalResource of resources){const resource=await tx.queryOne<Grant>(grantSql,[principal.id,originalResource.id]);if(!resource||grantDigest(resource)!==grantDigest(originalResource))denied("SALES_RESOURCE_DENIED");bind(resource,{...body,request:{...body.request,companyId:resource.company_id,locationId:resource.location_id!}} as WebsiteSalesMachineRequest);}
           verifyDelegation(delegation, current, body, now());
           if (claims.expiresAt <= Math.floor(now().valueOf() / 1000)) denied("SALES_TOKEN_EXPIRED", 401);
+          if (studioTransfer && sourcePrincipal) {
+            const sources = await tx.query<Principal>(sourceWorkloadSql, identityBinding);
+            if (sources.length !== 1 || !isStudioSourceWorkload(sources[0], claims.workspaceId) || sources[0]!.id !== sourcePrincipal.id) denied("STUDIO_SOURCE_WORKLOAD_REQUIRED");
+            const { sourceGrantId, ...proof } = studioTransfer;
+            await assertStudioAcceptedTransfer(tx, { ...proof, workspaceId: current.workspace_id, crmProjectId: current.project_id },
+              { workloadId: sourcePrincipal.id, sourceGrantId });
+          }
         };
         await revalidate();
         await tx.query("select pg_advisory_xact_lock(hashtextextended($1,0))", [`website-sales-machine:${grant.id}:${nonce}`]);
         await revalidate();
         if (await tx.queryOne("select nonce from crm_website_sales_machine_events where grant_id=$1 and nonce=$2", [grant.id, nonce])) denied("NONCE_REPLAY", 409);
+        const studioSource = studioTransfer && sourcePrincipal
+          ? { workloadId: sourcePrincipal.id, sourceGrantId: studioTransfer.sourceGrantId } : null;
+        const execute = async () => {
         let result: Record<string, unknown>;
+        let checkNewQualification: (() => void) | undefined;
         if (body.operation === "execute") {
           result = body.target === "autonomy" ? (body.request.contractVersion===websiteSalesAdvisoryContract?await executeWebsiteSalesAdvisoryCommand(fresh,body.request as WebsiteSalesAdvisoryCommand,options):body.request.contractVersion===websiteSalesCommerceContract?await executeWebsiteSalesCommerceCommand(fresh,body.request as WebsiteSalesCommerceCommand,options):body.request.contractVersion===websiteSalesEnablementContract?compactWebsiteSalesOperationsReceipt(await executeWebsiteSalesEnablementCommand(fresh,body.request as WebsiteSalesEnablementCommand,options)):body.request.contractVersion===websiteSalesConversationContract?{...await executeWebsiteSalesConversationCommand(fresh,body.request as SalesConversationCommand,options),contractVersion:websiteSalesConversationContract,persisted:true}:compactWebsiteSalesOperationsReceipt(await executeSalesOperationsCommand(fresh,body.request as SalesOperationsCommand,options))) : body.target === "studio"
             ? { ...await executeWebsiteSalesStudioCommand(fresh, body.request as WebsiteSalesStudioCommand, options) }
             : body.target === "lifecycle" ? { ...await executeWebsiteSalesLifecycleCommand(fresh, body.request as WebsiteSalesLifecycleCommand, options), contractVersion: websiteSalesLifecycleContract, persisted: true }
-            : { ...await runWebsiteSalesIrelandCommand(fresh, body.request as WebsiteSalesIrelandCommand, options), contractVersion: websiteSalesIrelandContract, persisted: true };
+            : { ...await runWebsiteSalesIrelandCommand(fresh, body.request as WebsiteSalesIrelandCommand, options,
+              check => { checkNewQualification = check; }), contractVersion: websiteSalesIrelandContract, persisted: true };
         } else if (body.operation === "reconcile") {
           if(body.target==="autonomy") {
             const reconciled = body.request.contractVersion===websiteSalesAdvisoryContract?await reconcileWebsiteSalesAdvisoryCommand(fresh,body.request as WebsiteSalesAdvisoryCommand,options):body.request.contractVersion===websiteSalesCommerceContract?await reconcileWebsiteSalesCommerceCommand(fresh,body.request as WebsiteSalesCommerceCommand,options):body.request.contractVersion===websiteSalesEnablementContract?await reconcileWebsiteSalesEnablementCommand(fresh,body.request as WebsiteSalesEnablementCommand,options):body.request.contractVersion===websiteSalesConversationContract?await reconcileWebsiteSalesConversationCommand(fresh,body.request as SalesConversationCommand,options):await reconcileSalesOperationsCommand(fresh,body.request as SalesOperationsCommand,options);
@@ -259,9 +296,14 @@ export async function handleWebsiteSalesMachine(request: Request, options: Websi
         [grant.id, nonce, grant.workspace_id, grant.actor_user_id, grant.project_id, grant.company_id, grant.location_id,
           grant.department_id, grant.agent_id, grant.task_id, action(body), crmPayloadDigest(body), claims.jtiHash, auditReference,
           result.status === "NOT_FOUND" ? "NOT_FOUND" : "SUCCESS"]);
+        // A late audit lock wait cannot preserve an expired accepted source or qualification.
+        if (studioSource) await revalidate();
+        checkNewQualification?.();
         return { ...result, correlationId: original.correlationId, target: body.target ?? "workflow", machine, auditReference,
           requestHash: crmPayloadDigest(body), ...(body.operation === "read" ? {} : { idempotencyKey: body.request.idempotencyKey }),
           scope: { workspaceId: grant.workspace_id, projectId: grant.project_id, companyId: grant.company_id, locationId: grant.location_id } };
+        };
+        return studioSource ? withWebsiteSalesMachineAuthority({ ...authority, studioSource }, execute) : execute();
       };
       const result = command ? await withCrmCommandPreflight(session, command, access, options) : await withCrmRead(session, access, options);
       return Response.json(result, { headers: { "Cache-Control": "private, no-store" } });

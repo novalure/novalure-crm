@@ -3,6 +3,8 @@
 import { NOVALURE_GROWTH_WORKSPACE_ID } from "./product-model";
 import { csrfFetch } from "./security/csrf-client";
 
+export const STUDIO_SERVICE_PROJECT_ID = "f7d83c6b-d08d-4d73-b822-1f1c0b4733d2";
+
 export type ServiceActorScope = Readonly<{ workspaceId: string; actorId: string; sessionWorkspaceId: string;
   sessionRole: string; operatingModel: string; canManage: boolean; contextProjectId: string | null }>;
 export type ServiceActorFields = Readonly<{ projectId: string; email: string; name: string; authorityReference: string }>;
@@ -99,6 +101,8 @@ function receipt(value: Record<string, unknown>, scope: ServiceActorScope, origi
     || !uuid.test(String(data.id)) || !uuid.test(String(data.authIdentityId)) || data.workspaceId !== scope.workspaceId || data.projectId !== original.projectId
     || data.identityPurpose !== "website_sales_service" || data.credentialState !== "disabled" || data.canRead !== true
     || ["canEditDeals", "canMoveDeals", "canCloseDeals", "canReopenDeals", "workloadRegistered", "grantRegistered"].some(key => data[key] !== false)) throw Error("UNCONFIRMED_RECEIPT");
+  if (original.projectId === STUDIO_SERVICE_PROJECT_ID &&
+    (data.serviceProjectId !== STUDIO_SERVICE_PROJECT_ID || data.productRole !== "project_sales_member")) throw Error("UNCONFIRMED_STUDIO_RECEIPT");
   // No authentication values or full session/identity response are retained in recovery storage.
   return { id: String(data.id), workspaceId: scope.workspaceId, projectId: original.projectId,
     commandId: String(value.commandId), auditReference: String(value.auditReference), replayed: value.replayed };
