@@ -145,7 +145,7 @@
     "@types/react-grid-layout": "^1.3.6",
     "@vercel/blob": "2.8.0",
     "@vercel/oidc": "4.0.6",
-    "dompurify": "3.4.18",
+    "dompurify": "3.5.0",
     "html2canvas": "^1.4.1",
     "jose": "^5.10.0",
     "jspdf": "^4.2.1",
@@ -180,7 +180,7 @@
     "typescript": "^5"
   },
   "overrides": {
-    "dompurify": "3.4.18",
+    "dompurify": "3.5.0",
     "undici": "6.29.1",
     "cross-spawn": "7.1.2",
     "@vercel/cli-config@0.2.7": {
