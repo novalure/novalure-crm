@@ -44,7 +44,8 @@ test("staged SQL inserts no pilot authority or recipient address", () => {
 });
 test("installer pins function security attributes and owner-only ACL before replacement", () => {
   const guard = migration.slice(migration.indexOf("do $guard$"), migration.indexOf("end $guard$;"));
-  for (const required of ["not rolsuper and not rolbypassrls", "p.prosecdef", "not p.proleakproof", "not p.proisstrict", "not p.proretset",
+  for (const required of ["not rolsuper and not rolbypassrls", "not rolcanlogin", "not rolinherit",
+    "not rolcreatedb", "not rolcreaterole", "not rolreplication", "p.prosecdef", "not p.proleakproof", "not p.proisstrict", "not p.proretset",
     "p.provolatile='v'", "p.proparallel='u'", "cardinality(p.proconfig)=1",
     "search_path=pg_catalog,public", "aclexplode(p.proacl)", "acl.grantee=p.proowner",
     "acl.grantor=p.proowner", "acl.privilege_type='EXECUTE'", "not acl.is_grantable"])

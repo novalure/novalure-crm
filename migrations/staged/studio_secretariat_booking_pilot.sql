@@ -5,7 +5,8 @@
 set local lock_timeout='5s';
 do $guard$
 begin
-  if not exists(select 1 from pg_roles where rolname=current_user and not rolsuper and not rolbypassrls)
+  if not exists(select 1 from pg_roles where rolname=current_user and not rolsuper and not rolbypassrls
+     and not rolcanlogin and not rolinherit and not rolcreatedb and not rolcreaterole and not rolreplication)
      or pg_get_userbyid((select proowner from pg_proc where oid='public.booking_channel_upstream_allowed(uuid)'::regprocedure))<>current_user
      or not exists(select 1 from pg_proc p where p.oid='public.booking_channel_upstream_allowed(uuid)'::regprocedure
        and encode(public.digest(convert_to(replace(p.prosrc,E'\r\n',E'\n'),'UTF8'),'sha256'),'hex')='ca88fbc06acbd215f64a90338509effb833dbe3f7808815e1a8d4c662c6bb252'
