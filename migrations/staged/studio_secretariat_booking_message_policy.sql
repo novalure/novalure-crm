@@ -1,0 +1,65 @@
+-- DRAFT ONLY: no runtime authority, marker writer, or production activation.
+-- The installer is intentionally blocked until an independently reviewed
+-- writer proves grant, synthetic original, recipient and booking binding in
+-- the same locked transaction, and no existing message can be in flight.
+do $guard$
+begin
+  if current_user <> session_user or to_regclass('public.booking_reservations') is null
+    or to_regclass('public.booking_message_jobs') is null
+    or to_regclass('public.crm_secretariat_booking_pilot_grants') is null
+  then raise exception 'SECRETARIAT_MESSAGE_INSTALLER_REQUIRED' using errcode='42501'; end if;
+  raise exception 'SECRETARIAT_MESSAGE_POLICY_NOT_QUALIFIED' using errcode='42501';
+end $guard$;
+
+alter table public.booking_reservations
+  add column secretariat_message_policy text not null default 'ordinary',
+  add column secretariat_message_grant_id uuid references public.crm_secretariat_booking_pilot_grants(id),
+  add column secretariat_message_recipient_digest text,
+  add constraint secretariat_message_one_booking_per_grant unique(secretariat_message_grant_id),
+  add constraint secretariat_message_binding_shape check (
+    (secretariat_message_policy='ordinary' and secretariat_message_grant_id is null and secretariat_message_recipient_digest is null)
+    or (secretariat_message_policy='outlook_only' and secretariat_message_grant_id is not null
+      and secretariat_message_recipient_digest is not null and secretariat_message_recipient_digest ~ '^[a-f0-9]{64}$')
+  );
+
+-- No caller can create or change a binding in this draft, including a table
+-- owner. A future narrow writer requires a separately reviewed replacement
+-- that validates and locks the authoritative grant and this exact booking.
+create function public.secretariat_message_binding_inactive() returns trigger
+language plpgsql set search_path=pg_catalog,public as $fn$
+begin
+  if tg_op='INSERT' then
+    if new.secretariat_message_policy<>'ordinary' then raise exception 'SECRETARIAT_MESSAGE_BINDING_UNAVAILABLE' using errcode='42501'; end if;
+    return new;
+  end if;
+  if tg_op='DELETE' then
+    if old.secretariat_message_policy<>'ordinary' then raise exception 'SECRETARIAT_MESSAGE_BINDING_IMMUTABLE' using errcode='42501'; end if;
+    return old;
+  end if;
+  if (new.secretariat_message_policy,new.secretariat_message_grant_id,new.secretariat_message_recipient_digest)
+      is distinct from (old.secretariat_message_policy,old.secretariat_message_grant_id,old.secretariat_message_recipient_digest)
+  then raise exception 'SECRETARIAT_MESSAGE_BINDING_UNAVAILABLE' using errcode='42501'; end if;
+  return new;
+end $fn$;
+create trigger secretariat_message_binding_inactive before insert or update or delete on public.booking_reservations
+  for each row execute function public.secretariat_message_binding_inactive();
+revoke all on function public.secretariat_message_binding_inactive() from public,novalure_app,novalure_tenant_app;
+
+-- Defense for old application revisions: do not create or claim a CRM job
+-- for a restricted booking. A future writer must take the same booking lock
+-- as the worker and reject preexisting jobs/in-flight sends before binding.
+create function public.secretariat_message_job_guard() returns trigger
+language plpgsql set search_path=pg_catalog,public as $fn$
+declare policy text;
+begin
+  if tg_op='UPDATE' and new.status not in ('planned','sending') then return new; end if;
+  select secretariat_message_policy into policy from public.booking_reservations
+    where id=new.booking_id and workspace_id=new.workspace_id and organizer_id=new.organizer_id for share;
+  if not found or policy<>'ordinary' then
+    raise exception 'SECRETARIAT_MESSAGE_JOB_DENIED' using errcode='42501';
+  end if;
+  return new;
+end $fn$;
+create trigger secretariat_message_job_guard before insert or update of status on public.booking_message_jobs
+  for each row execute function public.secretariat_message_job_guard();
+revoke all on function public.secretariat_message_job_guard() from public,novalure_app,novalure_tenant_app;
