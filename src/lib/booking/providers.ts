@@ -277,8 +277,13 @@ function googleWriteBody(scope: TenantScope, input: ProviderWrite, create: boole
 
 /** Each factory invocation obtains only the current actor's explicitly selected connection. */
 export async function createBookingProvider(scope: TenantScope, provider: BookingProviderName, options:BookingProviderOptions={}): Promise<BookingProvider> {
+  const captured=Object.freeze({...options});
+  // The ordinary access loader can refresh a provider token before any pilot
+  // guard runs. Until a durable refresh-attempt gate and recovery path are
+  // qualified, the actual pilot factory must stop before loading credentials.
+  if(captured.requireSecretariatInvitation)throw new BookingProviderError("secretariat_refresh_guard_unavailable","rejected");
   const access = await getBookingCalendarAccess(scope, provider);
-  return createBookingProviderWithAccess(scope, access, options);
+  return createBookingProviderWithAccess(scope, access, captured);
 }
 
 /** Also used by isolated transport tests; the application factory always loads persisted scope. */

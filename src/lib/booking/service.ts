@@ -40,7 +40,13 @@ function assertRuntime(options:BookingServiceOptions) {
   const mode=assertBookingRuntime();
   if(mode==="production"&&(options.providerFactory||options.connectionResolver||options.drivingRouter))throw new BookingError("BOOKING_TEST_ADAPTER_FORBIDDEN",403);
 }
+function assertSecretariatRefreshAvailable(options:BookingServiceOptions) {
+  // Neither credential refresh nor booking changes are safe until the durable
+  // attempt/UNKNOWN gate is enforced on this and every legacy refresh path.
+  if(options.secretariatPilotSessionId!==undefined)throw new BookingError("SECRETARIAT_REFRESH_GUARD_UNAVAILABLE",503);
+}
 async function connection(session:AppSession,provider:BookingProviderName,options:BookingServiceOptions) {
+  assertSecretariatRefreshAvailable(options);
   assertRuntime(options);
   if(options.connectionResolver)return options.connectionResolver(scope(session),provider);
   return getBookingCalendarAccess(scope(session),provider);
@@ -148,6 +154,7 @@ export async function getBookingSettings(session:AppSession,options:BookingServi
   return withBookingTransaction(session,async(tx,fresh)=>({defaults:await readRules(tx,fresh,"*",true),employeeDefaults:await readRules(tx,fresh,"*"),overrides:await tx.query<{kind:string;rules:Partial<BookingRules>;userId:string|null;revision:number}>(`select kind,rules,user_id as "userId",revision::int from booking_rule_sets where workspace_id=$1::uuid and (user_id is null or user_id=$2::uuid)`,[fresh.workspaceId,fresh.userId])}),options);
 }
 export async function saveBookingRules(session:AppSession,input:{kind?:BookingKind|null;rules:Partial<BookingRules>;workspaceDefault?:boolean},options:BookingServiceOptions={}) {
+  assertSecretariatRefreshAvailable(options);
   if(input.kind!==undefined&&input.kind!==null&&!kinds.includes(input.kind))throw new BookingError("INVALID_BOOKING_TYPE");
   const rules=validateBookingRules(input.rules);
   return withBookingTransaction(session,async(tx,fresh)=>{
@@ -172,6 +179,7 @@ export function bookingAvailabilityStartDate(date:string,rules:BookingRules,now:
   return first;
 }
 export async function getBookingAvailability(session:AppSession,input:{provider:BookingProviderName;kind:BookingKind;date:string;findNext?:boolean;excludeBookingId?:string}&BookingLocationInput,options:BookingServiceOptions={}) {
+  assertSecretariatRefreshAvailable(options);
   validateChoice(input.provider,input.kind);
   // Authorization is checked before credentials or provider transport.
   if(input.excludeBookingId)assertCrmUuid(input.excludeBookingId);
@@ -200,6 +208,7 @@ export async function getBookingAvailability(session:AppSession,input:{provider:
   return {date,slots,rules:local.rules,travelUnavailable:travelIssues.size>0,travelIssues:[...travelIssues],requestFallback:travelIssues.size>0};
 }
 export async function createBookingHold(session:AppSession,input:{provider:BookingProviderName;kind:BookingKind;startsAt:string;title:string;idempotencyKey:string;recipientEmail?:string;recipientName?:string;communicationLanguage?:"de"|"en"}&BookingLocationInput,options:BookingServiceOptions={}) {
+  assertSecretariatRefreshAvailable(options);
   validateChoice(input.provider,input.kind);assertCrmUuid(input.idempotencyKey,"idempotencyKey");const heading=title(input.title),requestHash=crmPayloadDigest({...input,title:heading});
   const recipient=normalizeBookingRecipient(input);
   // Replays are served even if the provider connection was subsequently revoked.
@@ -262,6 +271,7 @@ async function providerWrite(session:AppSession,row:BookingRecord,options:Bookin
   const rules=row.operationTarget?.rules??row.rules;return {operationId:row.operationId!,bookingId:row.id,title:row.title,startsAt:row.operationTarget?.startsAt??row.startsAt,endsAt:row.operationTarget?.endsAt??row.endsAt,timeZone:rules.timeZone,kind:row.kind,location:rules.location,...(invitation?{invitation}:{})};
 }
 export async function confirmBooking(session:AppSession,id:string,options:BookingServiceOptions={}) {
+  assertSecretariatRefreshAvailable(options);
   assertCrmUuid(id);const pre=await withBookingTransaction(session,async(tx,fresh)=>{await expireBookingHolds(tx,fresh,clock(options));return readBooking(tx,fresh,id);},options);
   if(pre.state!=="held")return pre;
   const c=await connection(session,pre.provider,options);matchingConnection(pre,c);const provider=await adapter(session,pre.provider,options);
@@ -320,6 +330,7 @@ export async function getBookingStatus(session:AppSession,id:string,options:Book
   return reconciled;
 }
 async function mutate(session:AppSession,id:string,input:{startsAt?:string;idempotencyKey:string;expectedMessageVersion?:number}&BookingLocationInput,kind:"reschedule"|"cancel",options:BookingServiceOptions) {
+  assertSecretariatRefreshAvailable(options);
   assertCrmUuid(id);assertCrmUuid(input.idempotencyKey,"idempotencyKey");
   if(input.expectedMessageVersion!==undefined&&(!Number.isSafeInteger(input.expectedMessageVersion)||input.expectedMessageVersion<0))throw new BookingError("BOOKING_ACTION_STALE",409);
   const requestHash=crmPayloadDigest({bookingId:id,kind,...input});
@@ -370,8 +381,9 @@ async function mutate(session:AppSession,id:string,input:{startsAt?:string;idemp
 }
 export const rescheduleBooking=(session:AppSession,id:string,input:{startsAt:string;idempotencyKey:string;expectedMessageVersion?:number}&BookingLocationInput,options:BookingServiceOptions={})=>mutate(session,id,input,"reschedule",options);
 export const cancelBooking=(session:AppSession,id:string,input:{idempotencyKey:string;expectedMessageVersion?:number},options:BookingServiceOptions={})=>mutate(session,id,input,"cancel",options);
-export async function listBookingRecords(session:AppSession,options:BookingServiceOptions={}) {return withBookingTransaction(session,async(tx,fresh)=>{await expireBookingHolds(tx,fresh,clock(options));return tx.query<BookingRecord>(`select ${bookingColumns} from booking_reservations where workspace_id=$1::uuid and organizer_id=$2::uuid order by created_at desc limit 30`,[fresh.workspaceId,fresh.userId]);},options);}
+export async function listBookingRecords(session:AppSession,options:BookingServiceOptions={}) {assertSecretariatRefreshAvailable(options);return withBookingTransaction(session,async(tx,fresh)=>{await expireBookingHolds(tx,fresh,clock(options));return tx.query<BookingRecord>(`select ${bookingColumns} from booking_reservations where workspace_id=$1::uuid and organizer_id=$2::uuid order by created_at desc limit 30`,[fresh.workspaceId,fresh.userId]);},options);}
 export async function captureBookingRequest(session:AppSession,input:{kind:BookingKind;title:string;requestedStartsAt:string;provider:BookingProviderName;contactNote?:string;idempotencyKey:string},options:BookingServiceOptions={}) {
+  assertSecretariatRefreshAvailable(options);
   validateChoice(input.provider,input.kind);assertCrmUuid(input.idempotencyKey);const heading=title(input.title);if(!validInstant(input.requestedStartsAt))throw new BookingError("INVALID_START");
   return withBookingTransaction(session,async(tx,fresh)=>{await tx.query(`select booking_capture_request($1::uuid,$2::uuid,$3,$4::timestamptz,$5,$6,$7)`,[input.idempotencyKey,fresh.workspaceId,heading,input.requestedStartsAt,input.kind,input.provider,input.contactNote??""]);await bookingAudit(tx,fresh,"booking.request_captured",input.idempotencyKey,{providerCreated:false});return {id:input.idempotencyKey,state:"requested",providerCreated:false};},options);
 }

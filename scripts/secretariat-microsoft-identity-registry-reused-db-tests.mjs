@@ -18,6 +18,9 @@ try {
  client=new Client({host:'127.0.0.1',port:15439,user:'qa_admin',database:'neondb',connectionTimeoutMillis:4000});await client.connect();
  const fixture=(await client.query('select workspace_id,user_id,id,revision from public.booking_calendar_connections limit 1')).rows[0];
  assert.ok(fixture,'existing synthetic connection required');
+ const registrySource=await stage('registry'),stop="raise exception 'SECRETARIAT_MS_IDENTITY_NOT_QUALIFIED' using errcode='42501';";
+ assert.equal(registrySource.split(stop).length,2);
+ const registryFixture=registrySource.replace(stop,'null;');
  await client.query('begin');
  for(const transitive of [false,true]) {
    await client.query('savepoint registry_identity_member');
@@ -38,14 +41,14 @@ try {
    await client.query('set session authorization neondb_owner');
    await client.query('grant crm_website_sales_service_identity_owner to neondb_owner with admin false,inherit false,set true granted by current_user');
    await client.query(await stage('prepare'));await client.query('set local role crm_website_sales_service_identity_owner');
-   await assert.rejects(client.query(await stage('registry')),e=>e.code==='42501'&&e.message==='SECRETARIAT_MS_IDENTITY_ACL_DENIED');
+   await assert.rejects(client.query(registryFixture),e=>e.code==='42501'&&e.message==='SECRETARIAT_MS_IDENTITY_ACL_DENIED');
    await client.query('rollback to savepoint registry_system_role');
  }
  await client.query('set session authorization neondb_owner');
  await client.query('grant crm_website_sales_service_identity_owner to neondb_owner with admin false,inherit false,set true granted by current_user');
  await client.query(await stage('prepare'));
  await client.query('set local role crm_website_sales_service_identity_owner');
- await client.query(await stage('registry'));
+ await client.query(registryFixture);
  const binding=randomUUID();
  await client.query(`insert into public.crm_secretariat_booking_microsoft_identities
    (id,workspace_id,organizer_id,connection_id,connection_revision,identity_version,tenant_id,object_id,subject)

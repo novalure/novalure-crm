@@ -9,6 +9,10 @@ do $guard$ begin
    or not has_column_privilege(current_user,'public.booking_calendar_connections','user_id','REFERENCES')
    or not has_column_privilege(current_user,'public.booking_calendar_connections','id','REFERENCES') then
   raise exception 'SECRETARIAT_MS_IDENTITY_INSTALLER_REQUIRED' using errcode='42501';end if;
+ -- The immutable Connection FK can block administrative or privacy deletion.
+ -- Do not install this registry on a target until those lifecycle paths have
+ -- been independently qualified; fixture-only tests may remove this stop.
+ raise exception 'SECRETARIAT_MS_IDENTITY_NOT_QUALIFIED' using errcode='42501';
 end $guard$;
 create table public.crm_secretariat_booking_microsoft_identities (
  id uuid primary key,workspace_id uuid not null,organizer_id uuid not null,connection_id uuid not null,

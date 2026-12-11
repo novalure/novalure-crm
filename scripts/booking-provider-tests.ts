@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { BookingProviderError, createBookingProviderWithAccess, googleBookingEventId } from "../src/lib/booking/providers";
+import { BookingProviderError, createBookingProvider, createBookingProviderWithAccess, googleBookingEventId } from "../src/lib/booking/providers";
 import type { ProviderWrite } from "../src/lib/booking/types";
 
 const scope = { workspaceId: "10000000-0000-4000-8000-000000000001", actorId: "20000000-0000-4000-8000-000000000001" };
@@ -15,6 +15,16 @@ function googleEvent(input: Partial<Record<string, unknown>> = {}) {
   return { id: googleBookingEventId(scope, write.operationId), etag: '"etag-1"', start: { dateTime: write.startsAt }, end: { dateTime: write.endsAt }, extendedProperties: { private: { novalureBooking: `${scope.workspaceId}:${write.bookingId}`, novalureOperation: write.operationId } }, ...input };
 }
 function response(data: unknown, status = 200) { return new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } }); }
+
+test("the actual pilot factory fails before any credential load or provider request",async()=>{
+  const original=globalThis.fetch;let calls=0;
+  globalThis.fetch=async()=>{calls++;throw new Error("unexpected provider call");};
+  try{
+    await assert.rejects(createBookingProvider(scope,"microsoft",{requireSecretariatInvitation:true}),
+      error=>error instanceof BookingProviderError&&error.outcome==="rejected"&&error.code==="secretariat_refresh_guard_unavailable");
+    assert.equal(calls,0);
+  }finally{globalThis.fetch=original;}
+});
 async function transport(run: (url: URL, init: RequestInit) => Response | Promise<Response>, callback: () => Promise<void>, binding = access("google"), accountProbe?: (init: RequestInit) => Response | Promise<Response>) {
   const originalFetch = globalThis.fetch;
   const accountId=binding.accountId;

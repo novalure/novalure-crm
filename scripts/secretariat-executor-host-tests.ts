@@ -6,7 +6,7 @@ import { CRM_MACHINE_AUDIENCE, CRM_MACHINE_ENVIRONMENT, CRM_MACHINE_ISSUER, CRM_
   CRM_MACHINE_PROJECT_ID, CRM_MACHINE_SUBJECT, CRM_MACHINE_WORKSPACE_ID, type CrmMachineAuthOptions } from "../src/lib/crm-machine-auth";
 import { crmPayloadDigest } from "../src/lib/crm-command";
 import { digestSecretariatTestDecision } from "../src/lib/booking/secretariat-decision-contract";
-import { bindSecretariatExecutorWorkload, claimSecretariatBookingHold, issueSecretariatSession, reconcileSecretariatSessionStatus, requestSecretariatSessionReview, withSecretariatExecutorTransaction } from "../src/lib/booking/secretariat-executor-transaction";
+import { bindSecretariatExecutorWorkload, claimSecretariatBookingHold, issueSecretariatSession, reconcileSecretariatSessionStatus, requestSecretariatSessionReview, requestSecretariatRefreshReview, startSecretariatRefresh, withSecretariatExecutorTransaction } from "../src/lib/booking/secretariat-executor-transaction";
 import { snapshotSecretariatBookingDispatch } from "../src/lib/booking/secretariat-booking-payload";
 import { secretariatSessionRequestBytes, snapshotSecretariatSessionRequest, verifySecretariatSessionRequest } from "../src/lib/booking/secretariat-session-contract";
 import { snapshotSecretariatSessionReview } from "../src/lib/booking/secretariat-session-review-contract";
@@ -41,8 +41,8 @@ function token(expiresAt=now+60,wrongKey=false){
   const key=wrongKey?generateKeyPairSync("rsa",{modulusLength:2048}).privateKey:rsa.privateKey;
   return `${header}.${payload}.${sign("RSA-SHA256",Buffer.from(`${header}.${payload}`),key).toString("base64url")}`;
 }
-function fixture(settings:{principal?:string;source?:boolean;payload?:boolean;expireAfterConsume?:boolean;expireAfterReview?:boolean;expireAfterCommit?:boolean;payloadWait?:()=>Promise<void>;sessionStatus?:string;issueStatus?:string;failCommit?:boolean;reviewKey?:string|null;reviewResult?:unknown;holdResult?:unknown}={}){
-  const statements:string[]=[],payloadArgs:unknown[][]=[],statusArgs:unknown[][]=[],issueArgs:unknown[][]=[],reviewArgs:unknown[][]=[],holdArgs:unknown[][]=[];let consumed=false;
+function fixture(settings:{principal?:string;source?:boolean;payload?:boolean;expireAfterConsume?:boolean;expireAfterReview?:boolean;expireAfterCommit?:boolean;payloadWait?:()=>Promise<void>;sessionStatus?:string;issueStatus?:string;failCommit?:boolean;reviewKey?:string|null;reviewResult?:unknown;holdResult?:unknown;startResult?:unknown;clock?:"before"|"after"|"after-error"}={}){
+  const statements:string[]=[],payloadArgs:unknown[][]=[],statusArgs:unknown[][]=[],issueArgs:unknown[][]=[],reviewArgs:unknown[][]=[],holdArgs:unknown[][]=[],startArgs:unknown[][]=[];let consumed=false,clockCalls=0;
   const client={query:async(sql:string,args:unknown[]=[])=>{
     statements.push(sql);
     if(sql.includes("as safe"))return {rows:[{safe:true}]};
@@ -54,6 +54,14 @@ function fixture(settings:{principal?:string;source?:boolean;payload?:boolean;ex
     if(sql.includes("executor_session_status(")){statusArgs.push(args);return {rows:[{status:settings.sessionStatus??"MATCHED"}]};}
     if(sql.includes("executor_issue_session(")){issueArgs.push(args);return {rows:[{status:settings.issueStatus??"CREATED"}]};}
     if(sql.includes("secretariat_session_review_lock("))return {rows:[{key:settings.reviewKey===undefined?reviewKey:settings.reviewKey}]};
+    if(sql.includes("crm_booking_refresh_review_lock("))return {rows:[{key:settings.reviewKey===undefined?reviewKey:settings.reviewKey}]};
+    if(sql.includes("crm_booking_refresh_review_request(")){reviewArgs.push(args);if(settings.expireAfterReview)Date.now=()=>((now+31)*1000);
+      return {rows:[{result:settings.reviewResult??{status:"CREATED",taskId:id(60)}}]};}
+    if(sql.includes("crm_booking_refresh_start_lock("))return {rows:[{key:settings.reviewKey===undefined?reviewKey:settings.reviewKey}]};
+    if(sql.includes("crm_booking_refresh_start(")){startArgs.push(args);return {rows:[{result:settings.startResult??
+      {status:"CREATED",attemptId:id(52),validUntil:new Date((now+30)*1000).toISOString()}}]};}
+    if(sql.includes("clock_timestamp() <")){clockCalls++;if(settings.clock==="after-error"&&clockCalls===2)throw new Error("clock unavailable");
+      return {rows:[{valid:settings.clock==="before"?false:settings.clock==="after"?clockCalls===1:true}]};}
     if(sql.includes("secretariat_session_review_request(")){reviewArgs.push(args);if(settings.expireAfterReview)Date.now=()=>((now+31)*1000);
       return {rows:[{result:settings.reviewResult??{status:"CREATED",taskId:id(60)}}]};}
     if(sql.includes("executor_claim_hold(")){holdArgs.push(args);return {rows:[{result:settings.holdResult??
@@ -64,13 +72,64 @@ function fixture(settings:{principal?:string;source?:boolean;payload?:boolean;ex
     if(sql==="commit"&&settings.expireAfterCommit)Date.now=()=>((now+31)*1000);
     return {rows:[],command:sql==="commit"?"COMMIT":undefined};
   },release:()=>undefined} as unknown as PoolClient;
-  return {pool:{connect:async()=>client},databaseName:"synthetic",statements,payloadArgs,statusArgs,issueArgs,reviewArgs,holdArgs,
+  return {pool:{connect:async()=>client},databaseName:"synthetic",statements,payloadArgs,statusArgs,issueArgs,reviewArgs,holdArgs,startArgs,
     auth:{receiver,machineAuth:{env:{NODE_ENV:"test" as const,VERCEL_ENV:"production",CRM_MACHINE_AUTH_ENABLED:"1"},now:new Date(now*1000),verifier}}};
 }
+test("refresh start commits exactly the signed pending attempt and checks DB clock on both sides",async()=>{
+  const start={action:"refresh_start",body:{startGrantId:id(50),connectionId:id(51),refreshAttemptId:id(52),connectionRevision:3}};
+  const proof=encode({nonce:id(53),issuedAt:now,expiresAt:now+30,requestHash:crmPayloadDigest(start)});
+  const signature=sign(null,Buffer.from(`crm-secretariat-refresh-start-v1.${id(50)}.${proof}`),reviewSigning.privateKey).toString("base64url");
+  const input={request:new Request("https://example.invalid",{headers:{authorization:`Bearer ${token()}`}}),start,proof,signature};
+  const f=fixture(),pending=startSecretariatRefresh(input,f);start.body.connectionRevision=4;
+  assert.deepEqual(await pending,{status:"CREATED",attemptId:id(52)});
+  assert.equal(f.startArgs.length,1);assert.equal(f.startArgs[0]![4],3);assert.equal(f.startArgs[0]![7],reviewKey);
+  assert.equal(JSON.parse(String(f.startArgs[0]![8])).body.connectionRevision,3);
+  assert.equal(f.statements.filter(sql=>sql.includes("clock_timestamp() <")).length,2);
+  assert.ok(f.statements.indexOf("commit")>f.statements.findIndex(sql=>sql.includes("crm_booking_refresh_start(")));
+});
+test("refresh start never returns authority for unknown, expired, changed or replayed attempts",async()=>{
+  const start={action:"refresh_start",body:{startGrantId:id(50),connectionId:id(51),refreshAttemptId:id(52),connectionRevision:3}};
+  const proof=encode({nonce:id(53),issuedAt:now,expiresAt:now+30,requestHash:crmPayloadDigest(start)});
+  const signature=sign(null,Buffer.from(`crm-secretariat-refresh-start-v1.${id(50)}.${proof}`),reviewSigning.privateKey).toString("base64url");
+  const input={request:new Request("https://example.invalid",{headers:{authorization:`Bearer ${token()}`}}),start,proof,signature};
+  for(const [f,error] of [[fixture({failCommit:true}),/COMMIT_UNKNOWN/],[fixture({clock:"before"}),/UNAVAILABLE/],
+    [fixture({clock:"after"}),/COMMITTED_EXPIRED/],[fixture({clock:"after-error"}),/COMMITTED_UNCONFIRMED/],
+    [fixture({startResult:{status:"REPLAY",attemptId:id(52),validUntil:new Date((now+30)*1000).toISOString()}}),/UNAVAILABLE/]] as const){
+    await assert.rejects(startSecretariatRefresh(input,f),error);assert.equal(f.startArgs.length,1);
+  }
+  const bad=fixture();await assert.rejects(startSecretariatRefresh({...input,start:{...start,body:{...start.body,connectionRevision:4}}},bad));
+  assert.equal(bad.startArgs.length,0);
+});
 function signed(request:unknown,expiry=now+30){
   const proof=encode({nonce:id(30),issuedAt:now,expiresAt:expiry,decisionHash:digestSecretariatTestDecision(candidate),requestHash:crmPayloadDigest(snapshotSecretariatBookingDispatch(request))});
   return {proof,signature:sign(null,Buffer.from(`crm-secretariat-booking-test-decision-v2.${candidate.grantId}.${proof}`),signing.privateKey).toString("base64url")};
 }
+test("refresh review binds OIDC, locked review key and exact request in one committed transaction",async()=>{
+  const review={action:"refresh_review",body:{reviewGrantId:id(50),connectionId:id(51),refreshAttemptId:id(52)}};
+  const proof=encode({nonce:id(53),issuedAt:now,expiresAt:now+30,requestHash:crmPayloadDigest(review)});
+  const signature=sign(null,Buffer.from(`crm-secretariat-refresh-review-v1.${id(50)}.${proof}`),reviewSigning.privateKey).toString("base64url");
+  const input={request:new Request("https://example.invalid",{headers:{authorization:`Bearer ${token()}`}}),review,proof,signature};
+  const f=fixture(),pending=requestSecretariatRefreshReview(input,f);review.body.connectionId=id(99);
+  assert.deepEqual(await pending,{status:"CREATED",taskId:id(60)});
+  assert.equal(f.reviewArgs.length,1);assert.equal(f.reviewArgs[0]![2],id(51));assert.equal(f.reviewArgs[0]![6],reviewKey);
+  assert.equal(JSON.parse(String(f.reviewArgs[0]![7])).body.connectionId,id(51));
+  assert.ok(f.statements.indexOf("commit")>f.statements.findIndex(sql=>sql.includes("crm_booking_refresh_review_request(")));
+});
+test("refresh review rejects wrong key, signed request changes, expiry and unknown commit without retry",async()=>{
+  const review={action:"refresh_review",body:{reviewGrantId:id(50),connectionId:id(51),refreshAttemptId:id(52)}};
+  const proof=encode({nonce:id(53),issuedAt:now,expiresAt:now+30,requestHash:crmPayloadDigest(review)});
+  const signature=sign(null,Buffer.from(`crm-secretariat-refresh-review-v1.${id(50)}.${proof}`),reviewSigning.privateKey).toString("base64url");
+  const input={request:new Request("https://example.invalid",{headers:{authorization:`Bearer ${token()}`}}),review,proof,signature};
+  for(const [f,current] of [[fixture({reviewKey:publicKey.toString("base64url")}),input],
+    [fixture(),{...input,review:{...review,body:{...review.body,connectionId:id(99)}}}]] as const){
+    await assert.rejects(requestSecretariatRefreshReview(current,f));assert.equal(f.reviewArgs.length,0);
+  }
+  const lost=fixture({failCommit:true});await assert.rejects(requestSecretariatRefreshReview(input,lost),/SECRETARIAT_EXECUTOR_COMMIT_UNKNOWN/);
+  assert.equal(lost.reviewArgs.length,1);
+  const clock=Date.now;
+  try {const expired=fixture({expireAfterReview:true});await assert.rejects(requestSecretariatRefreshReview(input,expired));
+    assert.ok(expired.statements.includes("rollback"));} finally {Date.now=clock;}
+});
 const mutableTestEnv:Record<string,string|undefined>=process.env;
 const beforeNode=mutableTestEnv.NODE_ENV,beforeVercel=process.env.VERCEL_ENV,
   beforeRateSecret=process.env.NOVALURE_AUTH_RATE_LIMIT_SECRET,beforeTrustedHeader=process.env.NOVALURE_TRUSTED_CLIENT_IP_HEADER;

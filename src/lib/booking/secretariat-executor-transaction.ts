@@ -11,6 +11,10 @@ import { secretariatSessionRequestBytes, snapshotSecretariatSessionRequest, veri
 import { secretariatSessionReviewBytes, snapshotSecretariatSessionReview } from "./secretariat-session-review-contract";
 import { verifySecretariatSessionReviewProof } from "./secretariat-session-review-proof";
 import { secretariatHoldClaimBytes } from "./secretariat-hold-claim";
+import {secretariatRefreshReviewBytes,snapshotSecretariatRefreshReview} from "./secretariat-refresh-review-contract";
+import {refreshReviewProofExpiry,verifySecretariatRefreshReviewProof} from "./secretariat-refresh-review-proof";
+import {secretariatRefreshStartBytes,snapshotSecretariatRefreshStart} from "./secretariat-refresh-start-contract";
+import {refreshStartProofExpiry,verifySecretariatRefreshStartProof} from "./secretariat-refresh-start-proof";
 
 // Dedicated transport only. This does not authenticate a workload, verify a
 // signature, authorize an action or make the staged RPCs executable. Its
@@ -28,7 +32,7 @@ export type SecretariatExecutorTransaction = Readonly<{
   consumeNonce(grantId:string,decisionHash:string,requestHash:string,nonce:string,expiresAt:number):Promise<boolean>;
 }>;
 type TestAuth = Readonly<{ machineAuth:CrmMachineAuthOptions; receiver:NodeJS.ProcessEnv }>;
-type PrivateTransaction = { queryRows<T>(sql:string,args:readonly unknown[]):Promise<T[]>; bindingStarted:boolean; verifiedExpiresAt?:number; testAuth?:TestAuth };
+type PrivateTransaction = { queryRows<T>(sql:string,args:readonly unknown[]):Promise<T[]>; bindingStarted:boolean; verifiedExpiresAt?:number; commitDeadline?:string; testAuth?:TestAuth };
 const transactions=new WeakMap<SecretariatExecutorTransaction,PrivateTransaction>();
 const sessionStatusMethod:unique symbol=Symbol("secretariat-session-status");
 const sessionIssueMethod:unique symbol=Symbol("secretariat-session-issue");
@@ -108,7 +112,7 @@ export async function withSecretariatExecutorTransaction<T>(
   try {client=await Promise.race([connecting,new Promise<never>((_,reject)=>{
     acquisitionTimer=setTimeout(()=>{expired=true;reject(new Error("timeout"));},timeoutMs);
   })]);}catch{expired=true;return unavailable();}finally{if(acquisitionTimer)clearTimeout(acquisitionTimer);}
-  let active=false, begun=false, failed=false, released=false, commitAttempted=false, commitConfirmed=false, timedOut=false;
+  let active=false, begun=false, failed=false, released=false, commitAttempted=false, commitConfirmed=false, timedOut=false, commitClockUnconfirmed=false;
   let deadlineTimer:ReturnType<typeof setTimeout>|undefined;
   const deadline=new Promise<never>((_,reject)=>{
     deadlineTimer=setTimeout(()=>{timedOut=true;active=false;if(!released){client.release(true);released=true;}reject(new Error("timeout"));},
@@ -161,16 +165,24 @@ export async function withSecretariatExecutorTransaction<T>(
       current_setting('session_replication_role')='origin') as safe`,[databaseName,targetProject,targetBranch]));
     if(target.rows[0]?.safe!==true)return unavailable();
     const expiresAt=transactions.get(tx)?.verifiedExpiresAt;
+    const commitDeadline=transactions.get(tx)?.commitDeadline;
     if(expiresAt!==undefined&&expiresAt<=Math.floor(Date.now()/1000))return unavailable();
+    if(commitDeadline){const clock=await bounded(client.query<{valid:boolean}>("select clock_timestamp() < $1::timestamptz as valid",[commitDeadline]));
+      if(clock.rows.length!==1||clock.rows[0]?.valid!==true)return unavailable();}
     active=false;
     commitAttempted=true;
     const committed=await bounded(client.query("commit"));
     if(committed.command!=="COMMIT")return unavailable();
     commitConfirmed=true;
     if(expiresAt!==undefined&&expiresAt<=Math.floor(Date.now()/1000))throw new Error("committed expired");
+    if(commitDeadline){commitClockUnconfirmed=true;
+      const clock=await bounded(client.query<{valid:boolean}>("select clock_timestamp() < $1::timestamptz as valid",[commitDeadline]));
+      if(clock.rows.length!==1||typeof clock.rows[0]?.valid!=="boolean")throw new Error("clock unconfirmed");
+      commitClockUnconfirmed=false;if(!clock.rows[0]!.valid)throw new Error("committed expired");}
     return result;
   } catch {
     active=false;
+    if(commitConfirmed&&commitClockUnconfirmed)throw new Error("SECRETARIAT_EXECUTOR_COMMITTED_UNCONFIRMED");
     if(commitConfirmed)throw new Error("SECRETARIAT_EXECUTOR_COMMITTED_EXPIRED");
     if(commitAttempted){if(!released){client.release(true);released=true;}throw new Error("SECRETARIAT_EXECUTOR_COMMIT_UNKNOWN");}
     if(begun&&!timedOut)try {await bounded(client.query("rollback"));}catch{if(!released){client.release(true);released=true;}}
@@ -352,8 +364,105 @@ export async function bindSecretariatExecutorWorkload(tx:SecretariatExecutorTran
 export type SecretariatSessionStatus="MATCHED"|"CONFLICT"|"UNAVAILABLE";
 export type SecretariatSessionIssueStatus="CREATED"|"REPLAY";
 export type SecretariatSessionReviewResult=Readonly<{status:"CREATED"|"REPLAY";taskId:string}>;
+export type SecretariatRefreshReviewResult=Readonly<{status:"CREATED"|"REPLAY";taskId:string}>;
+export type SecretariatRefreshStartResult=Readonly<{status:"CREATED";attemptId:string}>;
 export type SecretariatHoldClaimResult=Readonly<{status:"CLAIMED";operationId:string;coreKey:string}>|
   Readonly<{status:"EXISTING";operationId:string;state:string;bookingId:string|null}>;
+
+/** Commits only a PENDING refresh attempt; this result is not permission to
+ * contact Microsoft. Missing acknowledgements require status reconciliation,
+ * never a blind second start. The actual provider fence remains unimplemented. */
+export async function startSecretariatRefresh(input:{request:Request;start:unknown;proof:string;signature:string},
+  test?:Parameters<typeof withSecretariatExecutorTransaction>[1]):Promise<SecretariatRefreshStartResult> {
+  const start=snapshotSecretariatRefreshStart(input.start),proof=input.proof,signature=input.signature;
+  const token=getCrmMachineBearer(input.request.headers);if(!token)return unavailable();
+  return withSecretariatExecutorTransaction(async tx=>{
+    const state=transactions.get(tx);if(!state||state.bindingStarted)return unavailable();state.bindingStarted=true;
+    const claims=await verifyCrmMachineToken(token,state.testAuth?.machineAuth),env=state.testAuth?.receiver??process.env;
+    if(env.VERCEL!=="1"||env.VERCEL_ENV!=="production"||env.VERCEL_PROJECT_ID!==studioEnquiryProject||
+      !env.VERCEL_DEPLOYMENT_ID||!/^[a-f0-9]{40}$/.test(env.VERCEL_GIT_COMMIT_SHA??"")||
+      claims.expiresAt<=Math.floor(Date.now()/1000))return unavailable();
+    state.verifiedExpiresAt=claims.expiresAt;
+    const rows=await state.queryRows<{principal_id:string;workspace_id:string;actor_user_id:string}>(
+      "select * from public.crm_secretariat_booking_executor_principal($1,$2,$3,$4,$5,$6::uuid,$7)",
+      [claims.issuer,claims.audience,claims.projectId,claims.ownerId,claims.subject,claims.workspaceId,claims.environment]);
+    if(rows.length!==1)return unavailable();const principal=rows[0]!;
+    if(!uuid.test(principal.principal_id)||!uuid.test(principal.actor_user_id)||principal.workspace_id!==claims.workspaceId)return unavailable();
+    const context=await state.queryRows<{tenant:string;actor:string}>(
+      "select set_config('app.tenant_id',$1,true) as tenant,set_config('app.actor_id',$2,true) as actor",
+      [principal.workspace_id,principal.actor_user_id]);
+    if(context.length!==1||context[0]!.tenant!==principal.workspace_id||context[0]!.actor!==principal.actor_user_id)return unavailable();
+    const expiry=refreshStartProofExpiry(proof,Math.floor(Date.now()/1000));
+    if(expiry===null||expiry>claims.expiresAt)return unavailable();
+    const locked=await state.queryRows<{key:string|null}>(
+      "select public.crm_booking_refresh_start_lock($1::uuid,$2::uuid,$3::uuid,$4::bigint,$5::bigint) as key",
+      [principal.principal_id,start.body.startGrantId,start.body.connectionId,start.body.connectionRevision,expiry]);
+    if(locked.length!==1||typeof locked[0]!.key!=="string")return unavailable();
+    const verified=verifySecretariatRefreshStartProof({publicKey:locked[0]!.key,proof,signature,request:start,nowSeconds:Math.floor(Date.now()/1000)});
+    if(!verified||verified.expiresAt!==expiry||expiry<=Math.floor(Date.now()/1000))return unavailable();
+    state.verifiedExpiresAt=Math.min(claims.expiresAt,expiry);
+    const rows2=await state.queryRows<{result:unknown}>(
+      "select public.crm_booking_refresh_start($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::bigint,$6::uuid,$7::bigint,$8::text,$9::text) as result",
+      [principal.principal_id,start.body.startGrantId,start.body.connectionId,start.body.refreshAttemptId,start.body.connectionRevision,
+        verified.nonce,verified.expiresAt,locked[0]!.key,secretariatRefreshStartBytes(verified.request).toString("utf8")]);
+    const value=rows2.length===1?rows2[0]!.result:null;
+    if(!value||typeof value!=="object"||Array.isArray(value))return unavailable();
+    const result=value as Record<string,unknown>,until=result.validUntil;
+    if(Object.keys(result).sort().join(",")!=="attemptId,status,validUntil"||result.status!=="CREATED"||
+      result.attemptId!==start.body.refreshAttemptId||typeof until!=="string"||
+      !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(until)||until.startsWith("0000-")||
+      !Number.isFinite(Date.parse(until))||new Date(until).toISOString()!==until||Date.parse(until)>expiry*1000||
+      state.verifiedExpiresAt<=Math.floor(Date.now()/1000))return unavailable();
+    state.commitDeadline=until;
+    return Object.freeze({status:"CREATED" as const,attemptId:start.body.refreshAttemptId});
+  },test);
+}
+
+/** Inactive, unrouted neutral review. An unknown commit must be reconciled by
+ * a separately qualified status path; never automatically repeat this call.
+ * RPC EXECUTE and role-check qualification remain deliberately absent. */
+export async function requestSecretariatRefreshReview(input:{request:Request;review:unknown;proof:string;signature:string},
+  test?:Parameters<typeof withSecretariatExecutorTransaction>[1]):Promise<SecretariatRefreshReviewResult> {
+  const review=snapshotSecretariatRefreshReview(input.review),proof=input.proof,signature=input.signature;
+  const token=getCrmMachineBearer(input.request.headers);if(!token)return unavailable();
+  return withSecretariatExecutorTransaction(async tx=>{
+    const state=transactions.get(tx);if(!state||state.bindingStarted)return unavailable();state.bindingStarted=true;
+    const claims=await verifyCrmMachineToken(token,state.testAuth?.machineAuth),env=state.testAuth?.receiver??process.env;
+    if(env.VERCEL!=="1"||env.VERCEL_ENV!=="production"||env.VERCEL_PROJECT_ID!==studioEnquiryProject||
+      !env.VERCEL_DEPLOYMENT_ID||!/^[a-f0-9]{40}$/.test(env.VERCEL_GIT_COMMIT_SHA??"")||
+      claims.expiresAt<=Math.floor(Date.now()/1000))return unavailable();
+    state.verifiedExpiresAt=claims.expiresAt;
+    const rows=await state.queryRows<{principal_id:string;workspace_id:string;actor_user_id:string}>(
+      "select * from public.crm_secretariat_booking_executor_principal($1,$2,$3,$4,$5,$6::uuid,$7)",
+      [claims.issuer,claims.audience,claims.projectId,claims.ownerId,claims.subject,claims.workspaceId,claims.environment]);
+    if(rows.length!==1)return unavailable();const principal=rows[0]!;
+    if(!uuid.test(principal.principal_id)||!uuid.test(principal.actor_user_id)||principal.workspace_id!==claims.workspaceId)return unavailable();
+    const context=await state.queryRows<{tenant:string;actor:string}>(
+      "select set_config('app.tenant_id',$1,true) as tenant,set_config('app.actor_id',$2,true) as actor",
+      [principal.workspace_id,principal.actor_user_id]);
+    if(context.length!==1||context[0]!.tenant!==principal.workspace_id||context[0]!.actor!==principal.actor_user_id)return unavailable();
+    const expiry=refreshReviewProofExpiry(proof,Math.floor(Date.now()/1000));
+    if(expiry===null||expiry>claims.expiresAt)return unavailable();
+    const locked=await state.queryRows<{key:string|null}>(
+      "select public.crm_booking_refresh_review_lock($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::bigint) as key",
+      [principal.principal_id,review.body.reviewGrantId,review.body.connectionId,review.body.refreshAttemptId,expiry]);
+    if(locked.length!==1||typeof locked[0]!.key!=="string")return unavailable();
+    const verified=verifySecretariatRefreshReviewProof({publicKey:locked[0]!.key,proof,signature,request:review,nowSeconds:Math.floor(Date.now()/1000)});
+    if(!verified||verified.expiresAt!==expiry||expiry<=Math.floor(Date.now()/1000))return unavailable();
+    state.verifiedExpiresAt=Math.min(claims.expiresAt,expiry);
+    const result=await state.queryRows<{result:unknown}>(
+      "select public.crm_booking_refresh_review_request($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::uuid,$6::bigint,$7::text,$8::text) as result",
+      [principal.principal_id,review.body.reviewGrantId,review.body.connectionId,review.body.refreshAttemptId,
+        verified.nonce,verified.expiresAt,locked[0]!.key,secretariatRefreshReviewBytes(verified.request).toString("utf8")]);
+    if(state.verifiedExpiresAt<=Math.floor(Date.now()/1000))return unavailable();
+    const value=result.length===1?result[0]!.result:null;
+    if(!value||typeof value!=="object"||Array.isArray(value))return unavailable();
+    const record=value as Record<string,unknown>;
+    if(Object.keys(record).sort().join(",")!=="status,taskId"||(record.status!=="CREATED"&&record.status!=="REPLAY")||
+      typeof record.taskId!=="string"||!uuid.test(record.taskId))return unavailable();
+    return Object.freeze({status:record.status,taskId:record.taskId});
+  },test);
+}
 
 /** Commits only the existing channel-operation claim. It does not dispatch a
  * booking or provider effect. EXISTING must be reconciled, never dispatched. */
