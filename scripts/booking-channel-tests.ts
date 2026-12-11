@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import {randomUUID} from "node:crypto";
+import {createHash,randomUUID} from "node:crypto";
 import {readFile} from "node:fs/promises";
 import {test} from "node:test";
 import {startDesignCIntegrationDatabase} from "./lib/design-c-integration-fixture.mjs";
@@ -58,6 +58,31 @@ test("published channels use real forced-RLS PostgreSQL and the single booking e
   await t.test("a changed callback at final authorization prevents provider creation",async()=>{const visitor=(await issue()).token,at=new Date(Date.parse(startsAt)+5*86400000).toISOString();const held=await dispatchBookingChannelAction(visitor,"hold",{startsAt:at,recipientEmail:"synthetic@example.invalid",recipientName:"SYNTHETIC",idempotencyKey:randomUUID()},request(),options) as {booking:{id:string}};const before=creates;await assert.rejects(dispatchBookingChannelAction(visitor,"confirm",{bookingId:held.booking.id,consent:true},request(),{...options,studioConfirmAuthorize:async()=>{throw new BookingError("BOOKING_CALLBACK_PHONE_CHANGED",409);}}),/BOOKING_CALLBACK_PHONE_CHANGED/);assert.equal(creates,before);assert.equal((await dispatchBookingChannelAction(visitor,"status",{bookingId:held.booking.id},request(),options) as {booking:{state:string}}).booking.state,"held");});
   await t.test("another visitor cannot read or mutate a booking and own status resolves the hold idempotency",async()=>{const own=await dispatchBookingChannelAction(token,"status",{idempotencyKey:holdKey},request(),options) as {booking:{id:string}};assert.equal(own.booking.id,bookingId);const other=(await issue()).token;await assert.rejects(dispatchBookingChannelAction(other,"status",{bookingId},request(),options),/BOOKING_NOT_FOUND/);await assert.rejects(dispatchBookingChannelAction(token,"status",{bookingId,workspaceId:b.session.workspaceId},request(),options),/INVALID_CHANNEL_INPUT/);});
   await t.test("trusted tokens require current exact upstream binding and current permitted type",async()=>{const trusted=await issueTrustedBookingChannelSession(request(),{publicId:publication.publicId,typeId,channel:"voice",language:"de",workspaceId:a.session.workspaceId,bindingId:"synthetic-bot"},options);await assert.rejects(dispatchBookingChannelAction(trusted.token,"status",{bookingId},request(),options),/TRUSTED_BOOKING_CHANNEL_REQUIRED/);await assert.rejects(dispatchBookingChannelAction(trusted.token,"status",{bookingId},request(),{...options,trustedBinding:{expectedChannel:"voice",expectedWorkspaceId:a.session.workspaceId,expectedPublicId:publication.publicId,expectedBindingId:"synthetic-bot",expectedTypeIds:[]}}),/TRUSTED_BOOKING_CHANNEL_REQUIRED/);});
+  await t.test("reserved Secretariat source cannot reach status, availability or claim through a callback",async()=>{
+    const bindingId=randomUUID();
+    // The existing issuer must not create this new source from caller input.
+    await assert.rejects(issueTrustedBookingChannelSession(request(),{publicId:publication.publicId,typeId,channel:"chat",language:"en",
+      workspaceId:a.session.workspaceId,bindingId,relation:{source:"secretariat_pilot",sourceId:bindingId} as never},options),/INVALID_CHANNEL_RELATION/);
+    const issued=await issueTrustedBookingChannelSession(request(),{publicId:publication.publicId,typeId,channel:"chat",language:"en",
+      workspaceId:a.session.workspaceId,bindingId,relation:{source:"machine",sourceId:bindingId}},options);
+    // Only the disposable fixture's administrator seeds the reserved relation.
+    await db.admin.query("update booking_channel_sessions set relation=$2::jsonb where token_hash=$1",
+      [createHash("sha256").update(issued.token).digest("hex"),JSON.stringify({source:"secretariat_pilot",sourceId:bindingId})]);
+    const trustedBinding={expectedChannel:"chat" as const,expectedWorkspaceId:a.session.workspaceId,
+      expectedPublicId:publication.publicId,expectedBindingId:bindingId,expectedTypeIds:[typeId]};
+    const counts=async()=> (await db.admin.query(`select (select count(*)::int from booking_channel_operations) as operations,
+      (select count(*)::int from booking_reservations) as reservations,(select count(*)::int from audit_logs) as audits`)).rows[0];
+    const before=await counts();let providerCalls=0,callbackCalls=0;
+    const guarded={...options,trustedBinding,providerFactory:async()=>{providerCalls++;return provider;},authorize:async()=>{callbackCalls++;}};
+    const cases=[
+      ["availability",{date:startsAt.slice(0,10)}], ["status",{idempotencyKey:randomUUID()}],
+      ["hold",{startsAt,recipientEmail:"synthetic@example.invalid",recipientName:"SYNTHETIC",idempotencyKey:randomUUID()}],
+      ["confirm",{bookingId:randomUUID(),consent:true}], ["reschedule",{bookingId:randomUUID(),startsAt,idempotencyKey:randomUUID(),consent:true}],
+      ["cancel",{bookingId:randomUUID(),idempotencyKey:randomUUID(),consent:true}],
+    ] as const;
+    for(const [action,body] of cases)await assert.rejects(dispatchBookingChannelAction(issued.token,action,body,request(),guarded),/SECRETARIAT_BOOKING_DISABLED/);
+    assert.equal(providerCalls,0);assert.equal(callbackCalls,0);assert.deepEqual(await counts(),before);
+  });
   await t.test("a pre-existing German Studio session cannot create or change an appointment",async()=>{const sourceId=randomUUID(),relation={source:"studio_handoff" as const,sourceId,leadId:randomUUID(),contactId:randomUUID()};const legacy=await issueTrustedBookingChannelSession(request(),{publicId:publication.publicId,typeId,channel:"chat",language:"de",workspaceId:a.session.workspaceId,bindingId:sourceId,relation},options);let providerCalls=0;const guarded={...options,providerFactory:async()=>{providerCalls++;return provider;},trustedBinding:{expectedChannel:"chat" as const,expectedWorkspaceId:a.session.workspaceId,expectedPublicId:publication.publicId,expectedBindingId:sourceId,expectedTypeIds:[typeId]}};await assert.rejects(trustedStudioBookingKind(legacy.token,relation,guarded),/BOOKING_CHANNEL_LANGUAGE_REQUIRED/);for(const operation of ["reschedule","cancel"])await assert.rejects(assertStudioEnglishMutation(operation,{token:legacy.token,bookingId:randomUUID()},relation,guarded),/BOOKING_CHANNEL_LANGUAGE_REQUIRED/);assert.equal(providerCalls,0);});
   await t.test("concurrent independent CRM and channel claims have exactly one winner",async()=>{
     const visitor=(await issue()).token,at=new Date(Date.parse(startsAt)+2*3600000).toISOString();

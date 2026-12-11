@@ -5,9 +5,18 @@
 set local lock_timeout='5s';
 do $guard$
 begin
-  if pg_get_userbyid((select proowner from pg_proc where oid='public.booking_channel_upstream_allowed(uuid)'::regprocedure))<>current_user
-     or not exists(select 1 from pg_proc where oid='public.booking_channel_upstream_allowed(uuid)'::regprocedure
-       and encode(public.digest(convert_to(replace(prosrc,E'\r\n',E'\n'),'UTF8'),'sha256'),'hex')='ca88fbc06acbd215f64a90338509effb833dbe3f7808815e1a8d4c662c6bb252')
+  if not exists(select 1 from pg_roles where rolname=current_user and not rolsuper and not rolbypassrls)
+     or pg_get_userbyid((select proowner from pg_proc where oid='public.booking_channel_upstream_allowed(uuid)'::regprocedure))<>current_user
+     or not exists(select 1 from pg_proc p where p.oid='public.booking_channel_upstream_allowed(uuid)'::regprocedure
+       and encode(public.digest(convert_to(replace(p.prosrc,E'\r\n',E'\n'),'UTF8'),'sha256'),'hex')='ca88fbc06acbd215f64a90338509effb833dbe3f7808815e1a8d4c662c6bb252'
+       and p.prokind='f' and p.prolang=(select oid from pg_language where lanname='plpgsql')
+       and p.prosecdef and not p.proleakproof and not p.proisstrict and not p.proretset
+       and p.provolatile='v' and p.proparallel='u' and p.prorettype='boolean'::regtype
+       and p.pronargs=1 and p.pronargdefaults=0 and p.provariadic=0 and p.procost=100 and p.prorows=0
+       and cardinality(p.proconfig)=1 and replace(p.proconfig[1],' ','')='search_path=pg_catalog,public'
+       and p.proacl is not null and (select count(*) from aclexplode(p.proacl))=1
+       and exists(select 1 from aclexplode(p.proacl) acl where acl.grantee=p.proowner
+         and acl.grantor=p.proowner and acl.privilege_type='EXECUTE' and not acl.is_grantable))
      or to_regclass('public.crm_studio_service_principals') is null
      or to_regclass('public.crm_studio_source_grants') is null
      or to_regprocedure('public.crm_studio_source_transfer_matches(uuid,uuid,uuid,uuid,uuid,integer,text,uuid,uuid,text,text,text,timestamp with time zone)') is null
@@ -33,6 +42,7 @@ create table public.crm_secretariat_booking_pilot_grants (
  calendar_id text not null check(length(calendar_id) between 1 and 500),
  appointment_kind text not null check(appointment_kind in ('phone','teams')),
  selected_start timestamptz not null check(isfinite(selected_start)),selected_end timestamptz not null check(isfinite(selected_end) and selected_end>selected_start),
+ availability_date date not null, time_zone text not null check(length(time_zone) between 1 and 80),
  decision_id uuid not null unique,consent_reference uuid not null,summary_digest text not null check(summary_digest~'^[a-f0-9]{64}$'),
  hold_key uuid not null,
  receiver_deployment_id text not null check(receiver_deployment_id~'^dpl_[A-Za-z0-9]+$'),receiver_revision text not null check(receiver_revision~'^[a-f0-9]{40}$'),
@@ -163,6 +173,64 @@ begin
  return false;
 end $fn$;
 revoke all on function public.crm_secretariat_booking_check(uuid,uuid,text,uuid,uuid,timestamptz,uuid,text,uuid)
+ from public,novalure_app,novalure_tenant_app;
+
+-- Check the payload actually selected by the dispatcher. The server must
+-- derive hashes from the normalized request and must not log them; email hashes
+-- remain sensitive, pseudonymous data. No address is persisted by this stage.
+-- This is intentionally still an unconditional deny, without runtime EXECUTE.
+create function public.crm_secretariat_booking_check_payload(p_session uuid,p_action text,p_booking uuid,
+ p_hold_key uuid,p_selected_start timestamptz,p_recipient_hash text,p_summary_hash text,p_availability_date date)
+returns boolean language plpgsql volatile security definer set search_path=pg_catalog,public as $fn$
+declare g record;target_email text;
+begin
+ if session_user<>'novalure_app' or p_session is null or p_action is null
+   or p_action not in('availability','hold','confirm','status') then return false;end if;
+ select a.*,target.email into g from public.crm_secretariat_booking_pilot_sessions b
+   join public.crm_secretariat_booking_pilot_grants a on a.id=b.grant_id
+   join public.booking_channel_sessions s on s.id=b.session_id
+   join public.contacts target on target.id=a.target_contact_id and target.workspace_id=a.workspace_id
+   where s.id=p_session and s.binding_id=a.id::text and s.relation->>'source'='secretariat_pilot'
+     and s.relation->>'sourceId'=a.id::text and s.workspace_id=a.workspace_id and s.organizer_id=a.organizer_id
+     and s.publication_id=a.publication_id and s.assignment_id=a.appointment_type_id
+     and s.revoked_at is null and s.expires_at>clock_timestamp() and a.revoked_at is null
+     and a.not_before<=clock_timestamp() and a.expires_at>clock_timestamp() for share of a,b,s,target;
+ if not found then return false;end if;
+ target_email:=g.email;
+ if p_action='availability' then
+   if p_availability_date is distinct from g.availability_date or p_booking is not null or p_hold_key is not null
+     or p_selected_start is not null or p_recipient_hash is not null or p_summary_hash is not null then return false;end if;
+ elsif p_action='hold' then
+   if p_booking is not null or p_hold_key is distinct from g.hold_key or p_selected_start is distinct from g.selected_start
+     or p_availability_date is not null or p_summary_hash is not null or p_recipient_hash is null
+     or p_recipient_hash!~'^[a-f0-9]{64}$' or target_email is null or target_email!~'^[!-~]+$'
+     or encode(public.digest(convert_to(lower(target_email collate "C"),'UTF8'),'sha256'),'hex') is distinct from p_recipient_hash
+   then return false;end if;
+ elsif p_action='confirm' then
+   if p_booking is null or p_hold_key is not null or p_selected_start is not null or p_recipient_hash is not null
+     or p_availability_date is not null or p_summary_hash is distinct from g.summary_digest then return false;end if;
+ elsif p_action='status' then
+   if (p_booking is null)=(p_hold_key is null) or (p_hold_key is not null and p_hold_key is distinct from g.hold_key)
+     or p_selected_start is not null or p_recipient_hash is not null or p_summary_hash is not null or p_availability_date is not null
+   then return false;end if;
+ end if;
+ if p_booking is not null then
+   perform 1 from public.booking_channel_operations o join public.booking_reservations r
+      on r.id=o.booking_id and r.workspace_id=o.workspace_id and r.organizer_id=o.organizer_id
+     where o.session_id=p_session and o.action='hold' and o.client_key=g.hold_key and o.booking_id=p_booking
+       and r.workspace_id=g.workspace_id and r.organizer_id=g.organizer_id and r.connection_id=g.connection_id
+       and r.connection_revision=g.connection_revision and r.calendar_id=g.calendar_id and r.provider='microsoft'
+       and r.kind=g.appointment_kind and r.starts_at=g.selected_start and r.ends_at=g.selected_end
+       and r.recipient_email is not null and target_email is not null
+       and lower(r.recipient_email collate "C")=lower(target_email collate "C") for share of o,r;
+   if not found then return false;end if;
+ end if;
+ -- A digest is not identity, consent, authenticated authority or a provider fence.
+ perform public.crm_secretariat_booking_session_check(p_session);
+ return false;
+exception when insufficient_privilege then return false;
+end $fn$;
+revoke all on function public.crm_secretariat_booking_check_payload(uuid,text,uuid,uuid,timestamptz,text,text,date)
  from public,novalure_app,novalure_tenant_app;
 
 create or replace function public.booking_channel_upstream_allowed(p_session uuid) returns boolean language plpgsql security definer set search_path=pg_catalog,public as $$

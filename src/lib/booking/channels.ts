@@ -15,7 +15,10 @@ export type BookingChannelRelation = { source: "studio_handoff" | "external_chat
 export type TrustedBookingBinding = { expectedChannel: "chat" | "voice" | "form"; expectedWorkspaceId: string; expectedPublicId: string; expectedBindingId: string; expectedTypeIds: string[] };
 export type BookingChannelOptions = BookingServiceOptions & { trustedBinding?: TrustedBookingBinding; studioHoldPhone?: string; studioHoldPhoneChange?: StudioHoldPhoneChange; studioConfirmAuthorize?: () => Promise<void>; preparedPublication?: PreparedBookingPublication; findNextAvailability?: boolean };
 type SessionInput = { publicId: string; channel: BookingChannel; typeId: string; language: "de" | "en" };
-type ChannelSession = { id:string; workspaceId:string; organizerId:string; publicationId:string; assignmentId:string; channel:BookingChannel; language:"de"|"en"; bindingId:string|null; relation:BookingChannelRelation|Record<string,never>; origin:string; ipHash:string; expiresAt:string; provider:BookingProviderName; kind:BookingKind; publication:StoredBookingPublication };
+// The reserved database value is loadable only so the dispatcher can deny it.
+// It is intentionally not accepted by BookingChannelRelation/validateRelation.
+type LoadedBookingRelation = BookingChannelRelation | { source: "secretariat_pilot"; sourceId: string } | Record<string,never>;
+type ChannelSession = { id:string; workspaceId:string; organizerId:string; publicationId:string; assignmentId:string; channel:BookingChannel; language:"de"|"en"; bindingId:string|null; relation:LoadedBookingRelation; origin:string; ipHash:string; expiresAt:string; provider:BookingProviderName; kind:BookingKind; publication:StoredBookingPublication };
 type ChannelOperation = {id:string; coreKey:string; bookingId:string|null; state:"attempting"|"succeeded"|"unknown"|"rejected"; requestHash:string; errorCode:string|null};
 export type StudioHoldOperation = Pick<ChannelOperation, "id" | "coreKey" | "requestHash">;
 type StudioHoldPhoneChange = {
@@ -132,6 +135,10 @@ async function claim(session:ChannelSession,action:Exclude<BookingChannelAction,
 }
 export async function dispatchBookingChannelAction(token:string,action:BookingChannelAction,raw:unknown,request:Request,options:BookingChannelOptions={}){
   const session=await loadSession(token,request,options);const body=raw;
+  // Reserved pilot sessions have no action- and payload-bound authority yet.
+  // Deny before availability, status/reconciliation, or an operation claim;
+  // an injected options.authorize callback cannot enable this path.
+  if(session.relation.source==="secretariat_pilot")throw new BookingError("SECRETARIAT_BOOKING_DISABLED",403);
   const coreOptions:BookingChannelOptions={...options,authorize:async(tx,fresh)=>{
     await tx.query("select pg_advisory_xact_lock_shared(hashtextextended($1,0))",[`booking-workspace:${session.workspaceId}`]);
     const allowed=await tx.queryOne<{allowed:boolean}>("select booking_channel_authorize_session($1) as allowed",[session.id]);
