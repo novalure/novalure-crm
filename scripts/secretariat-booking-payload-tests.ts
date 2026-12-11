@@ -97,3 +97,34 @@ test("status uses one exact booking reference or the saved hold key", async () =
   await assert.rejects(authorizeSecretariatBookingPayload(transaction([true, true], []), references("status"),
     { action: "status", body: { idempotencyKey: id(9) } }), { code: "SECRETARIAT_BOOKING_PAYLOAD_INVALID" });
 });
+
+
+test("availability forwards its actual date and respects a database denial", async () => {
+  const calls: { sql: string; args: readonly unknown[] }[] = [];
+  const actual = { action: "availability", body: { date: "2026-12-11" } };
+  const checked = await authorizeSecretariatBookingPayload(transaction([true, true], calls), references("availability"), actual);
+  assert.equal(checked.action, "availability");
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1]!.args[1], "availability");
+  assert.equal(calls[1]!.args[7], "2026-12-11");
+  const rejectedCalls: { sql: string; args: readonly unknown[] }[] = [];
+  await assert.rejects(authorizeSecretariatBookingPayload(transaction([true, false], rejectedCalls), references("availability"),
+    { action: "availability", body: { date: "2026-12-12" } }), { code: "SECRETARIAT_BOOKING_DENIED" });
+  assert.equal(rejectedCalls[1]!.args[7], "2026-12-12");
+});
+
+test("status forwards an existing booking ID and rejects a different one before SQL", async () => {
+  const calls: { sql: string; args: readonly unknown[] }[] = [];
+  const bound = { ...references("status"), bookingId: id(6) };
+  const checked = await authorizeSecretariatBookingPayload(transaction([true, true], calls), bound,
+    { action: "status", body: { bookingId: id(6) } });
+  assert.equal(checked.action, "status");
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1]!.args[1], "status");
+  assert.equal(calls[1]!.args[2], id(6));
+  assert.equal(calls[1]!.args[3], null);
+  const rejectedCalls: { sql: string; args: readonly unknown[] }[] = [];
+  await assert.rejects(authorizeSecretariatBookingPayload(transaction([true, true], rejectedCalls), bound,
+    { action: "status", body: { bookingId: id(7) } }), { code: "SECRETARIAT_BOOKING_PAYLOAD_INVALID" });
+  assert.deepEqual(rejectedCalls, []);
+});
