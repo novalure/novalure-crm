@@ -46,49 +46,62 @@ try {
   values($1,$2,$3,$4,$5,'Synthetic follow-up','NOVALURE_INTERNAL','crm_sales')`,[task,original.workspace_id,original.project_id,original.contact_id,original.original_lead_id]);
  await client.query(`update public.leads set metadata=metadata||jsonb_build_object('studioFollowup',$2::jsonb),version=version+1 where id=$1`,
   [original.original_lead_id,JSON.stringify({original:followupOriginal,qualification,commandDigest:digest,nextTaskId:task})]);
- const response={status:'COMMITTED',persisted:true,receipt:{original:followupOriginal,commandDigest:digest,nextTaskId:task,leadVersion:expectedLeadVersion+1}};
+ const response={status:'COMMITTED',persisted:true,receipt:{receiptId:receipt,original:followupOriginal,commandDigest:digest,nextTaskId:task,leadVersion:expectedLeadVersion+1}};
  await client.query(`insert into public.audit_logs(id,workspace_id,project_id,actor_user_id,action,entity_type,entity_id) values($1,$2,$3,$4,'studio.followup.confirm','crm_command',$5)`,
   [audit,original.workspace_id,original.project_id,original.actor_user_id,original.original_lead_id]);
- await client.query(`insert into public.crm_command_receipts(id,workspace_id,project_id,actor_user_id,operation,resource_id,idempotency_key,request_hash,response,audit_reference,correlation_id,data_classification,data_purpose)
+ const insertReceipt=async value=>client.query(`insert into public.crm_command_receipts(id,workspace_id,project_id,actor_user_id,operation,resource_id,idempotency_key,request_hash,response,audit_reference,correlation_id,data_classification,data_purpose)
   values($1,$2,$3,$4,'studio.followup.confirm',$5,public.crm_studio_followup_uuid('crm-studio-followup-v1:effect',$6)::text,$7,$8::jsonb,$9,$10,'NOVALURE_INTERNAL','crm_sales')`,
-  [receipt,original.workspace_id,original.project_id,original.actor_user_id,original.original_lead_id,original.original_operation_id,digest,JSON.stringify(response),audit,randomUUID()]);
+  [receipt,original.workspace_id,original.project_id,original.actor_user_id,original.original_lead_id,original.original_operation_id,digest,JSON.stringify(value),audit,randomUUID()]);
  await client.query('set session authorization neondb_owner');
  await client.query('grant crm_website_sales_metadata_owner to neondb_owner with admin false,inherit false,set true granted by current_user');
  await client.query('grant create on schema public to crm_website_sales_metadata_owner');
  await client.query('set local role crm_website_sales_metadata_owner');
  await client.query(await readFile('migrations/staged/studio_secretariat_qualified_source.sql','utf8'));
- const fn='public.crm_secretariat_qualified_source(uuid,uuid,uuid,text,text,text,bigint)';
- const helper='public.crm_secretariat_followup_receipt_matches(text,uuid,uuid,uuid,uuid,uuid,uuid,bigint)';
- for(const f of [fn,helper]) {
+ const fn='public.crm_secretariat_qualified_source(uuid,uuid,uuid,text,text,text,uuid,bigint)';
+ const helper='public.crm_secretariat_followup_receipt_matches(text,uuid,uuid,uuid,uuid,uuid,uuid,uuid,bigint)';
+ const core='public.crm_secretariat_followup_receipt_identity_core(text,uuid,uuid,uuid,uuid,uuid,uuid,uuid,bigint,text)';
+ const needs='public.crm_secretariat_followup_test_needs_information(text,uuid,uuid,uuid,uuid,uuid,uuid,uuid,bigint)';
+ for(const f of [fn,helper,core,needs]) {
   for(const role of ['novalure_app','novalure_tenant_app','novalure_secretariat_booking_executor'])
    assert.equal((await client.query('select has_function_privilege($1,$2::regprocedure,\'execute\') allowed',[role,f])).rows[0].allowed,false,`${role} cannot execute`);
   assert.equal((await client.query(`select exists(select 1 from pg_proc p, lateral aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a where p.oid=$1::regprocedure and a.grantee=0 and a.privilege_type='EXECUTE') allowed`,[f])).rows[0].allowed,false,'PUBLIC cannot execute');
  }
- await client.query(`create function public.synthetic_test_qualified_source(uuid,uuid,uuid,text,text,text,bigint) returns boolean language sql volatile security definer set search_path=pg_catalog,public as 'select public.crm_secretariat_qualified_source($1,$2,$3,$4,$5,$6,$7)'`);
- await client.query('revoke all on function public.synthetic_test_qualified_source(uuid,uuid,uuid,text,text,text,bigint) from public');
- await client.query('grant execute on function public.synthetic_test_qualified_source(uuid,uuid,uuid,text,text,text,bigint) to novalure_tenant_app');
- await client.query(`create function public.synthetic_test_followup_receipt(text,uuid,uuid,uuid,uuid,uuid,uuid,bigint) returns boolean language sql volatile security definer set search_path=pg_catalog,public as 'select public.crm_secretariat_followup_receipt_matches($1,$2,$3,$4,$5,$6,$7,$8)'`);
- await client.query('revoke all on function public.synthetic_test_followup_receipt(text,uuid,uuid,uuid,uuid,uuid,uuid,bigint) from public');
- await client.query('grant execute on function public.synthetic_test_followup_receipt(text,uuid,uuid,uuid,uuid,uuid,uuid,bigint) to novalure_tenant_app');
+ await client.query(`create function public.synthetic_test_qualified_source(uuid,uuid,uuid,text,text,text,uuid,bigint) returns boolean language sql volatile security definer set search_path=pg_catalog,public as 'select public.crm_secretariat_qualified_source($1,$2,$3,$4,$5,$6,$7,$8)'`);
+ await client.query('revoke all on function public.synthetic_test_qualified_source(uuid,uuid,uuid,text,text,text,uuid,bigint) from public');
+ await client.query('grant execute on function public.synthetic_test_qualified_source(uuid,uuid,uuid,text,text,text,uuid,bigint) to novalure_tenant_app');
+ await client.query(`create function public.synthetic_test_followup_receipt(text,uuid,uuid,uuid,uuid,uuid,uuid,uuid,bigint) returns boolean language sql volatile security definer set search_path=pg_catalog,public as 'select public.crm_secretariat_followup_receipt_matches($1,$2,$3,$4,$5,$6,$7,$8,$9)'`);
+ await client.query('revoke all on function public.synthetic_test_followup_receipt(text,uuid,uuid,uuid,uuid,uuid,uuid,uuid,bigint) from public');
+ await client.query('grant execute on function public.synthetic_test_followup_receipt(text,uuid,uuid,uuid,uuid,uuid,uuid,uuid,bigint) to novalure_tenant_app');
  await client.query('reset role');await client.query('revoke create on schema public from crm_website_sales_metadata_owner');
  await client.query('revoke crm_website_sales_metadata_owner from neondb_owner granted by current_user');await client.query('reset session authorization');
  const activation=(await client.query('select database_project,database_branch from public.crm_studio_source_activation')).rows[0];
  // The reusable fixture does not install the application login membership;
  // create it only in this rolled-back synthetic transaction.
  await client.query('grant novalure_tenant_app to novalure_app with admin false,inherit false,set true');
+ // Insert a wrong embedded response ID without bypassing the immutable
+ // receipt trigger. Roll back this entire synthetic row before the valid case.
+ await client.query('savepoint mismatched_response_id');
+ await insertReceipt({...response,receipt:{...response.receipt,receiptId:randomUUID()}});
+ await client.query('set session authorization novalure_app');await client.query('set local role novalure_tenant_app');
+ await client.query("select set_config('neon.project_id',$1,true),set_config('neon.branch_id',$2,true),set_config('app.tenant_id',$3,true),set_config('app.actor_id',$4,true)",[activation.database_project,activation.database_branch,original.workspace_id,original.actor_user_id]);
+ const mismatchDeadline=Math.floor(Date.now()/1000)+240;
+ assert.equal((await client.query('select public.synthetic_test_followup_receipt($1,$2,$3,$4,$5,$6,$7,$8,$9) ok',
+  [payloadBytes,original.workspace_id,original.project_id,original.original_operation_id,original.original_lead_id,original.original_submission_id,original.contact_id,receipt,mismatchDeadline])).rows[0].ok,false,'row ID matching but embedded response ID differs');
+ await client.query('reset role');await client.query('reset session authorization');await client.query('rollback to savepoint mismatched_response_id');
+ await insertReceipt(response);
  await client.query('set session authorization novalure_app');await client.query('set local role novalure_tenant_app');
  await client.query("select set_config('neon.project_id',$1,true),set_config('neon.branch_id',$2,true),set_config('app.tenant_id',$3,true),set_config('app.actor_id',$4,true)",[activation.database_project,activation.database_branch,original.workspace_id,original.actor_user_id]);
  const deadline=Math.floor(Date.now()/1000)+240;
- const invoke=async(command=payloadBytes,p=principal,d=delegation,s=source,until=deadline)=>(await client.query('select public.synthetic_test_qualified_source($1,$2,$3,$4,$5,$6,$7) ok',[p,d,s,original.receiver_deployment_id,original.receiver_revision,command,until])).rows[0].ok;
+ const invoke=async(command=payloadBytes,p=principal,d=delegation,s=source,until=deadline,receiptId=receipt)=>(await client.query('select public.synthetic_test_qualified_source($1,$2,$3,$4,$5,$6,$7,$8) ok',[p,d,s,original.receiver_deployment_id,original.receiver_revision,command,receiptId,until])).rows[0].ok;
  const invokeHelper=async(command=payloadBytes,w=original.workspace_id,p=original.project_id,op=original.original_operation_id,
-   lead=original.original_lead_id,submission=original.original_submission_id,contact=original.contact_id,until=deadline)=>
-  (await client.query('select public.synthetic_test_followup_receipt($1,$2,$3,$4,$5,$6,$7,$8) ok',[command,w,p,op,lead,submission,contact,until])).rows[0].ok;
+   lead=original.original_lead_id,submission=original.original_submission_id,contact=original.contact_id,until=deadline,receiptId=receipt)=>
+  (await client.query('select public.synthetic_test_followup_receipt($1,$2,$3,$4,$5,$6,$7,$8,$9) ok',[command,w,p,op,lead,submission,contact,receiptId,until])).rows[0].ok;
  await client.query('savepoint direct_denied');
- await assert.rejects(client.query(`select public.crm_secretariat_qualified_source($1,$2,$3,$4,$5,$6,$7)`,[principal,delegation,source,original.receiver_deployment_id,original.receiver_revision,payloadBytes,deadline]),e=>e.code==='42501','direct tenant execution denied');
+ await assert.rejects(client.query(`select public.crm_secretariat_qualified_source($1,$2,$3,$4,$5,$6,$7,$8)`,[principal,delegation,source,original.receiver_deployment_id,original.receiver_revision,payloadBytes,receipt,deadline]),e=>e.code==='42501','direct tenant execution denied');
  await client.query('rollback to savepoint direct_denied');
  await client.query('savepoint helper_direct_denied');
- await assert.rejects(client.query('select public.crm_secretariat_followup_receipt_matches($1,$2,$3,$4,$5,$6,$7,$8)',
-  [payloadBytes,original.workspace_id,original.project_id,original.original_operation_id,original.original_lead_id,original.original_submission_id,original.contact_id,deadline]),e=>e.code==='42501','direct helper execution denied');
+ await assert.rejects(client.query('select public.crm_secretariat_followup_receipt_matches($1,$2,$3,$4,$5,$6,$7,$8,$9)',
+  [payloadBytes,original.workspace_id,original.project_id,original.original_operation_id,original.original_lead_id,original.original_submission_id,original.contact_id,receipt,deadline]),e=>e.code==='42501','direct helper execution denied');
  await client.query('rollback to savepoint helper_direct_denied');
  assert.equal(await invokeHelper(),true,'private helper matches synthetic receipt');
  assert.equal(await invokeHelper(payloadBytes,original.workspace_id,randomUUID()),false,'helper rejects foreign project');
@@ -96,7 +109,9 @@ try {
  assert.equal(await invokeHelper(payloadBytes,original.workspace_id,original.project_id,original.original_operation_id,original.original_lead_id,original.original_submission_id,randomUUID()),false,'helper rejects foreign contact');
  assert.equal(await invokeHelper(bytes({...payload,qualification:{...qualification,outcome:'needs_information'}})),false,'helper rejects insufficient outcome');
  assert.equal(await invokeHelper(payloadBytes,original.workspace_id,original.project_id,original.original_operation_id,original.original_lead_id,original.original_submission_id,original.contact_id,Math.floor(Date.now()/1000)-1),false,'helper rejects expired request');
+ assert.equal(await invokeHelper(payloadBytes,original.workspace_id,original.project_id,original.original_operation_id,original.original_lead_id,original.original_submission_id,original.contact_id,deadline,randomUUID()),false,'helper rejects foreign receipt ID');
  assert.equal(await invoke(),true,'matching synthetic qualified source');
+ assert.equal(await invoke(payloadBytes,principal,delegation,source,deadline,randomUUID()),false,'source rejects foreign receipt ID');
  assert.equal(await invoke(bytes({...payload,qualification:{...qualification,outcome:'needs_information'}})),false,'needs_information denied');
  assert.equal(await invoke(bytes({...payload,qualification:{...qualification,summary:'changed'}})),false,'changed qualification denied');
  assert.equal(await invoke(bytes({...payload,original:{...followupOriginal,leadId:randomUUID()}})),false,'foreign lead denied');

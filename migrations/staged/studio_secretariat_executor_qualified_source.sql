@@ -9,18 +9,18 @@ begin
     or not has_schema_privilege(current_user,'public','CREATE')
     or to_regprocedure('public.crm_secretariat_booking_executor_source(uuid,text,uuid)') is null
     or to_regprocedure('public.crm_secretariat_booking_executor_organizer(uuid,uuid,text)') is null
-    or to_regprocedure('public.crm_secretariat_followup_receipt_matches(text,uuid,uuid,uuid,uuid,uuid,uuid,bigint)') is null
+    or to_regprocedure('public.crm_secretariat_followup_receipt_matches(text,uuid,uuid,uuid,uuid,uuid,uuid,uuid,bigint)') is null
   then raise exception 'SECRETARIAT_EXECUTOR_QUALIFIED_INSTALLER_REQUIRED' using errcode='42501';end if;
 end $guard$;
 
 create function public.crm_secretariat_executor_qualified_source(p_principal uuid,p_grant uuid,p_delegation uuid,
- p_decision_hash text,p_command_bytes text,p_not_after bigint) returns boolean
+ p_decision_hash text,p_command_bytes text,p_receipt uuid,p_not_after bigint) returns boolean
 language plpgsql volatile security definer set search_path=pg_catalog,public as $fn$
 declare g public.crm_secretariat_booking_pilot_grants;d public.crm_studio_service_delegations;c jsonb;o jsonb;
 begin
  if session_user<>'novalure_secretariat_booking_executor' or current_setting('session_replication_role')<>'origin'
    or current_setting('transaction_isolation')<>'read committed'
-   or p_principal is null or p_grant is null or p_delegation is null or p_not_after is null
+   or p_principal is null or p_grant is null or p_delegation is null or p_receipt is null or p_not_after is null
    or p_decision_hash is null or p_decision_hash !~ '^[a-f0-9]{64}$'
    or p_command_bytes is null or octet_length(p_command_bytes)>16384
    or clock_timestamp()>=to_timestamp(p_not_after::double precision)
@@ -49,27 +49,27 @@ begin
    and fs.contact_id=g.original_contact_id and fs.mode='test' for share;
  if not found then return false;end if;
  if public.crm_secretariat_followup_receipt_matches(p_command_bytes,g.workspace_id,g.project_id,g.original_operation_id,
-   g.original_lead_id,g.original_submission_id,g.original_contact_id,p_not_after) is not true then return false;end if;
+   g.original_lead_id,g.original_submission_id,g.original_contact_id,p_receipt,p_not_after) is not true then return false;end if;
  -- Recheck time-limited authority after the shared receipt/Lead/Task locks.
  if d.revoked_at is not null or d.disabled or d.not_before>clock_timestamp() or d.expires_at<=clock_timestamp()
    or clock_timestamp()>=to_timestamp(p_not_after::double precision)
    or public.crm_secretariat_booking_executor_source(p_grant,p_decision_hash,p_principal) is not true
    or public.crm_secretariat_booking_executor_organizer(p_principal,p_grant,p_decision_hash) is not true then return false;end if;
- -- The shared helper currently returns only a boolean. Neither this grant nor
- -- the existing Owner decision contains the persisted progress receipt ID, so
- -- matching it to the later Owner/progress decision is not yet possible.
+ -- The passed receipt is only a lookup reference. Neither this grant nor the
+ -- existing Owner decision binds the persisted progress receipt ID, so matching
+ -- it to the later Owner/progress decision is not yet possible.
  -- Keep denying even if a future operator accidentally grants EXECUTE.
  return false;
 exception when others then return false;
 end $fn$;
-revoke all on function public.crm_secretariat_executor_qualified_source(uuid,uuid,uuid,text,text,bigint)
+revoke all on function public.crm_secretariat_executor_qualified_source(uuid,uuid,uuid,text,text,uuid,bigint)
  from public,novalure_app,novalure_tenant_app;
 do $acl$ begin
  if to_regrole('novalure_secretariat_booking_executor') is not null then
-   execute 'revoke all on function public.crm_secretariat_executor_qualified_source(uuid,uuid,uuid,text,text,bigint) from novalure_secretariat_booking_executor';
+   execute 'revoke all on function public.crm_secretariat_executor_qualified_source(uuid,uuid,uuid,text,text,uuid,bigint) from novalure_secretariat_booking_executor';
  end if;
  if exists(select 1 from pg_proc p cross join lateral aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
-   where p.oid='public.crm_secretariat_executor_qualified_source(uuid,uuid,uuid,text,text,bigint)'::regprocedure
+   where p.oid='public.crm_secretariat_executor_qualified_source(uuid,uuid,uuid,text,text,uuid,bigint)'::regprocedure
      and a.privilege_type='EXECUTE' and a.grantee<>p.proowner)
    or exists(select 1 from pg_roles r where r.oid<>current_user::regrole and r.oid<>session_user::regrole
      and not r.rolsuper and pg_has_role(r.oid,current_user::regrole,'MEMBER')) then
