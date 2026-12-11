@@ -36,6 +36,11 @@ owner, role edges or rights. Do not copy fixture credentials or business data.
    and column privileges, function owner/definition/security attributes/ACL,
    FORCE-RLS and applicable policies. Capture only catalog metadata, never
    credentials, contact details, mailbox data or raw booking records.
+   Include effective `public` schema USAGE, EXECUTE on the exact helper
+   functions used by the stage (including `digest`, `booking_actor_allowed`
+   and the Studio source matcher), and the RLS and lock permissions needed by
+   the intended closed checks. Missing privileges remain a blocker; do not
+   silently expand the staged role to make a check appear successful.
 3. Identify the existing non-login, non-inheriting Booking function owner and
    the original Studio metadata owner from this target. The stage must execute
    as the actual Booking function owner and enforces its own role, definition,
@@ -64,17 +69,21 @@ Set the local role to the verified Booking function owner and apply the exact
 pinned stage once. Reset the role. Using the same original grantors, remove only
 capabilities added by this attempt, before commit. Compare actual role edges,
 grantors, schema/column ACLs and original protected objects with the baseline;
-check that the new objects have forced RLS, the pilot checks remain deny-only,
-and neither runtime role has table access or EXECUTE on the new checks. Verify
-that the replacement of the existing booking authorizer retained its owner,
+check that the new objects have forced RLS and the pilot checks remain deny-only.
+Compare complete ACLs and effective rights for every newly created table and
+function against the reviewed allowlist, including PUBLIC, both runtime roles,
+object owners, inherited/default-ACL grantees, and BYPASSRLS effects. Revoking
+only the roles named in the stage does not prove that no other role has access.
+Verify that the replacement of the existing booking authorizer retained its owner,
 security attributes and ACL, with only the reviewed inactive pilot branch added.
 
 Commit only if the stage and every applicable readback succeed before the
 deadline. Any failure or uncertain result requires rollback and catalog/ledger
 reconciliation; never infer a successful cleanup from a lost acknowledgement.
-No pilot business grant, session, credential, provider call or scheduler
-activation is part of this operation. A committed additive schema is retained
-across code rollback; do not remove historic records or downgrade protective
+No business-authorization grant, pilot session, credential, provider call or
+scheduler activation is part of this operation; only the temporary technical
+rights described above may be granted and restored. A committed additive schema
+is retained across code rollback; do not remove historic records or downgrade protective
 boundaries.
 
 ## Evidence still required
