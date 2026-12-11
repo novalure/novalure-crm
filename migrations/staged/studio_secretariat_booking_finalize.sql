@@ -10,7 +10,9 @@ begin
     or pg_has_role('crm_website_sales_metadata_owner','novalure_tenant_app','MEMBER')
     or not exists(select 1 from pg_roles where rolname='crm_website_sales_metadata_owner'
       and not(rolcanlogin or rolinherit or rolsuper or rolbypassrls or rolcreatedb or rolcreaterole or rolreplication))
-    or not exists(select 1 from pg_namespace where nspname='public' and nspowner=current_user::regrole)
+    or not exists(select 1 from pg_namespace n where n.nspname='public' and
+      (n.nspowner=current_user::regrole or (n.nspowner='pg_database_owner'::regrole and
+        exists(select 1 from pg_database d where d.datname=current_database() and d.datdba=current_user::regrole))))
     or not has_schema_privilege('crm_website_sales_metadata_owner','public','CREATE')
     or not exists(select 1 from pg_class where oid=to_regclass('public.crm_secretariat_booking_pilot_grants')
       and relowner='crm_website_sales_metadata_owner'::regrole and relrowsecurity and relforcerowsecurity)
@@ -26,7 +28,14 @@ begin
       and (has_column_privilege('crm_website_sales_metadata_owner',a.attrelid,a.attnum,'SELECT')
         or has_column_privilege('crm_website_sales_metadata_owner',a.attrelid,a.attnum,'UPDATE')))
       or exists(select 1 from pg_policy policy where policy.polrelid=to_regclass('public.'||t)
-        and policy.polcmd in('*','w','r') and (0=any(policy.polroles) or 'crm_website_sales_metadata_owner'::regrole=any(policy.polroles)))
+        and policy.polcmd in('*','w','r') and (0=any(policy.polroles) or 'crm_website_sales_metadata_owner'::regrole=any(policy.polroles))
+        and not coalesce((t='contacts' and policy.polname='web_expose_owner_read' and policy.polcmd='r' and policy.polpermissive
+          and policy.polroles=array[0::oid] and policy.polwithcheck is null
+          and (select relowner from pg_class where oid=policy.polrelid)=current_user::regrole
+          and (select relowner from pg_class where oid=policy.polrelid)<>'crm_website_sales_metadata_owner'::regrole
+          and btrim(regexp_replace(pg_get_expr(policy.polqual,policy.polrelid),'[[:space:]]+',' ','g')) in (
+            '(CURRENT_USER = pg_get_userbyid(( SELECT pg_class.relowner FROM pg_class WHERE (pg_class.oid = (''contacts''::regclass)::oid))))',
+            '(CURRENT_USER = pg_get_userbyid(( SELECT pg_class.relowner FROM pg_class WHERE (pg_class.oid = (''public.contacts''::regclass)::oid))))')),false))
     then raise exception 'SECRETARIAT_BOOKING_PREEXISTING_ACL_OR_POLICY' using errcode='42501';end if;
   end loop;
 end $guard$;
@@ -36,7 +45,7 @@ create policy secretariat_pilot_lock on public.booking_calendar_connections for 
 grant select(id,workspace_id,organizer_id,publication_id,provider,kind,enabled),update(id) on public.booking_publication_assignments to crm_website_sales_metadata_owner;
 create policy secretariat_pilot_read on public.booking_publication_assignments for select to crm_website_sales_metadata_owner using(exists(select 1 from public.crm_secretariat_booking_pilot_grants g where g.project_id='f7d83c6b-d08d-4d73-b822-1f1c0b4733d2'::uuid and g.workspace_id='8b8d996e-5b6a-4a9d-9a8e-0b91c6b89101'::uuid and g.workspace_id::text=current_setting('app.tenant_id',true) and g.organizer_id::text=current_setting('app.actor_id',true) and g.revoked_at is null and g.not_before<=clock_timestamp() and g.expires_at>clock_timestamp() and g.appointment_type_id=booking_publication_assignments.id and g.organizer_id=booking_publication_assignments.organizer_id and g.workspace_id=booking_publication_assignments.workspace_id));
 create policy secretariat_pilot_lock on public.booking_publication_assignments for update to crm_website_sales_metadata_owner using(exists(select 1 from public.crm_secretariat_booking_pilot_grants g where g.project_id='f7d83c6b-d08d-4d73-b822-1f1c0b4733d2'::uuid and g.workspace_id='8b8d996e-5b6a-4a9d-9a8e-0b91c6b89101'::uuid and g.workspace_id::text=current_setting('app.tenant_id',true) and g.organizer_id::text=current_setting('app.actor_id',true) and g.revoked_at is null and g.not_before<=clock_timestamp() and g.expires_at>clock_timestamp() and g.appointment_type_id=booking_publication_assignments.id and g.organizer_id=booking_publication_assignments.organizer_id and g.workspace_id=booking_publication_assignments.workspace_id)) with check(false);
-grant select(id,workspace_id,organizer_id,publication_id,assignment_id,binding_id,relation,channel,revoked_at,expires_at),update(id) on public.booking_channel_sessions to crm_website_sales_metadata_owner;
+grant select(id,workspace_id,organizer_id,publication_id,publication_revision,assignment_id,binding_id,relation,channel,revoked_at,expires_at),update(id) on public.booking_channel_sessions to crm_website_sales_metadata_owner;
 create policy secretariat_pilot_read on public.booking_channel_sessions for select to crm_website_sales_metadata_owner using(exists(select 1 from public.crm_secretariat_booking_pilot_grants g where g.project_id='f7d83c6b-d08d-4d73-b822-1f1c0b4733d2'::uuid and g.workspace_id='8b8d996e-5b6a-4a9d-9a8e-0b91c6b89101'::uuid and g.workspace_id::text=current_setting('app.tenant_id',true) and g.organizer_id::text=current_setting('app.actor_id',true) and g.revoked_at is null and g.not_before<=clock_timestamp() and g.expires_at>clock_timestamp() and g.workspace_id=booking_channel_sessions.workspace_id and g.organizer_id=booking_channel_sessions.organizer_id and exists(select 1 from public.crm_secretariat_booking_pilot_sessions b where b.grant_id=g.id and b.session_id=booking_channel_sessions.id)));
 create policy secretariat_pilot_lock on public.booking_channel_sessions for update to crm_website_sales_metadata_owner using(exists(select 1 from public.crm_secretariat_booking_pilot_grants g where g.project_id='f7d83c6b-d08d-4d73-b822-1f1c0b4733d2'::uuid and g.workspace_id='8b8d996e-5b6a-4a9d-9a8e-0b91c6b89101'::uuid and g.workspace_id::text=current_setting('app.tenant_id',true) and g.organizer_id::text=current_setting('app.actor_id',true) and g.revoked_at is null and g.not_before<=clock_timestamp() and g.expires_at>clock_timestamp() and g.workspace_id=booking_channel_sessions.workspace_id and g.organizer_id=booking_channel_sessions.organizer_id and exists(select 1 from public.crm_secretariat_booking_pilot_sessions b where b.grant_id=g.id and b.session_id=booking_channel_sessions.id))) with check(false);
 grant select(id,workspace_id,organizer_id,session_id,action,client_key,booking_id,state),update(id) on public.booking_channel_operations to crm_website_sales_metadata_owner;

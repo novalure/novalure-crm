@@ -6,6 +6,8 @@ import { assertBookingActivation } from "./activation";
 import { bookingRuntimeMode } from "./runtime";
 import { isBookingMessageRuntime } from "./message-runtime";
 import { BookingError, type BookingProvider, type BookingProviderName, type BusyInterval, type ProviderEvent, type ProviderWrite } from "@/lib/booking/types";
+import { secretariatGraphFacts, type SecretariatGraphFacts } from "./secretariat-graph-facts";
+import { assertSecretariatMicrosoftTokenAccount } from "./secretariat-microsoft-account";
 
 const graphRoot = "https://graph.microsoft.com/v1.0";
 const googleRoot = "https://www.googleapis.com/calendar/v3";
@@ -14,9 +16,11 @@ const operationProperty = "String {f0c6c55b-2cda-4365-b7d6-b5d2cd8c6d75} Name No
 type JsonObject = Record<string, unknown>;
 type CalendarAccess = Awaited<ReturnType<typeof getBookingCalendarAccess>>;
 /** Only application code constructs these options; public request bodies never supply callbacks. */
-export type BookingInvitationEffect = { bookingId: string; operationId: string; email: string; name: string };
+export type BookingInvitationEffect = { bookingId: string; operationId: string; email: string; name: string; graphFacts?:SecretariatGraphFacts };
 export type BookingProviderOptions = TenantTransactionOptions & {
   beforeWrite?:()=>Promise<void>;
+  /** Reserved server-side pilot: permit only a guarded Microsoft invitation create. */
+  requireSecretariatInvitation?: boolean;
   /** Server-only: keep the booking lock and current recipient/message authority through the actual Graph write. */
   withInvitationWrite?:(effect:BookingInvitationEffect,write:()=>Promise<Response>)=>Promise<Response>;
 };
@@ -84,6 +88,20 @@ async function request(scope: TenantScope, access: CalendarAccess, url: URL, met
   const expected = access.provider === "microsoft" ? new URL(graphRoot) : new URL(googleRoot);
   if (url.origin !== expected.origin || !url.pathname.startsWith(`${expected.pathname}/`)) throw new BookingProviderError("provider_invalid_page", "rejected");
   const write = method !== "GET";
+  if (write && options.requireSecretariatInvitation &&
+      (access.provider !== "microsoft" || method !== "POST" || !invitation || !options.withInvitationWrite))
+    throw new BookingProviderError("secretariat_invitation_required", "rejected");
+  let serialized:string|undefined,destination:URL|string=url;
+  if(write&&options.requireSecretariatInvitation){
+    try {
+      if(!invitation||url.toString()!==graphEventUrl(access).toString())throw new Error("invalid");
+      serialized=JSON.stringify(body);if(typeof serialized!=="string")throw new Error("invalid");
+      const graphFacts=secretariatGraphFacts(serialized,{workspaceId:scope.workspaceId,organizerId:access.userId,calendarId:access.calendarId,
+        connectionId:access.connectionId,connectionRevision:access.revision,accountId:access.accountId,
+        bookingId:invitation.bookingId,operationId:invitation.operationId,recipientEmail:invitation.email,recipientName:invitation.name});
+      invitation=Object.freeze({...invitation,graphFacts});destination=url.toString();
+    }catch{throw new BookingProviderError("secretariat_graph_invalid","rejected");}
+  }
   // Ownership/etag GETs may have awaited the provider since the initial policy
   // check. Re-authorize at the actual write boundary, outside the unknown-outcome
   // catch: a denial here proves that no mutation request was sent.
@@ -95,13 +113,39 @@ async function request(scope: TenantScope, access: CalendarAccess, url: URL, met
   if (invitation && (access.provider !== "microsoft" || !write || !isBookingMessageRuntime() || !options.withInvitationWrite))
     throw new BookingProviderError("booking_invitation_not_authorized", "rejected");
   try {
-    const transmit = () => fetch(url, { method, headers: {
+    const transmit = () => fetch(destination, { method, headers: {
       Authorization: `Bearer ${access.accessToken}`,
       "Content-Type": "application/json",
       ...(access.provider === "microsoft" ? { Prefer: 'outlook.timezone="UTC"' } : {}),
       ...(etag ? { "If-Match": etag } : {}),
-    }, ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal: AbortSignal.timeout(12_000), redirect: "error", cache: "no-store" });
-    response = invitation ? await options.withInvitationWrite!(invitation, transmit) : await transmit();
+    }, ...(body === undefined ? {} : { body: serialized??JSON.stringify(body) }), signal: AbortSignal.timeout(12_000), redirect: "error", cache: "no-store" });
+    if(invitation&&options.requireSecretariatInvitation){
+      let open=true,used=false,transportStarted=false,transmitted:Response|undefined;
+      const guardedTransmit=()=>{
+        if(!open||used)throw new BookingProviderError("secretariat_write_window_closed","rejected");
+        used=true;
+        const pending=(async()=>{
+          // In the existing service callback this read and the ensuing POST run
+          // while the matching booking connection is locked. The pilot's separate
+          // executor/provider fence and organizer identity remain unqualified.
+          try{await assertSecretariatMicrosoftTokenAccount(access.accessToken,access.accountId);}
+          catch{throw new BookingProviderError("secretariat_account_unverified","rejected");}
+          if(!open)throw new BookingProviderError("secretariat_write_window_closed","rejected");
+          transportStarted=true;transmitted=await transmit();return transmitted;
+        })();
+        // A buggy callback might discard this promise. Mark its rejection as
+        // handled while still returning the original promise to proper callers.
+        void pending.catch(()=>undefined);return pending;
+      };
+      try {response=await options.withInvitationWrite!(invitation,guardedTransmit);
+        if(!used||!transmitted||response!==transmitted)throw new BookingProviderError(
+          transportStarted?"secretariat_write_unconfirmed":"secretariat_write_not_sent",transportStarted?"unknown":"rejected");
+      }catch(error){
+        // Once fetch starts, even a callback failure cannot prove non-delivery.
+        if(transportStarted)throw new BookingProviderError("secretariat_write_unconfirmed","unknown");
+        throw error;
+      }finally {open=false;}
+    }else response = invitation ? await options.withInvitationWrite!(invitation, transmit) : await transmit();
   } catch (error) { if (error instanceof BookingProviderError) throw error; throw new BookingProviderError("provider_transport_unavailable", write ? "unknown" : "rejected"); }
   if (response.status === 404 || response.status === 410) return { response, data: null };
   if (!response.ok) {
@@ -239,6 +283,8 @@ export async function createBookingProvider(scope: TenantScope, provider: Bookin
 
 /** Also used by isolated transport tests; the application factory always loads persisted scope. */
 export function createBookingProviderWithAccess(scope: TenantScope, access: CalendarAccess, options:BookingProviderOptions={}): BookingProvider {
+  if(options.requireSecretariatInvitation){scope={...scope};access={...access,calendar:{...access.calendar}};
+    options=Object.freeze({...options,requireSecretariatInvitation:true});}
   if (access.userId !== scope.actorId) throw new BookingProviderError("connection_actor_mismatch", "rejected");
   const provider = access.provider;
   const eventUrl = (eventId?: string) => provider === "microsoft" ? graphEventUrl(access, eventId) : googleEventUrl(access, eventId);
@@ -318,6 +364,12 @@ export function createBookingProviderWithAccess(scope: TenantScope, access: Cale
       return intervals;
     },
     async create(input) {
+      // Body and effect must derive from the same private snapshot, including
+      // across the asynchronous test/policy checks below.
+      if(options.requireSecretariatInvitation){
+        const invitation=input.invitation;
+        input={...input,...(invitation?{invitation:{email:invitation.email,name:invitation.name}}:{invitation:undefined})};
+      }
       await assertTestWritePolicy(scope, access,options); assertWrite(access, input.kind); assertTimes(input);
       const url = eventUrl();
       if (provider === "google") { url.searchParams.set("sendUpdates", "none"); if (input.kind === "meet") url.searchParams.set("conferenceDataVersion", "1"); }
@@ -326,6 +378,9 @@ export function createBookingProviderWithAccess(scope: TenantScope, access: Cale
       return writtenEventResult(provider, data, input);
     },
     async lookup(input) {
+      // Reconciliation must remain unresolved until the executor can compare
+      // the actual event with locked decision, recipient and organizer facts.
+      if(options.requireSecretariatInvitation)throw new BookingProviderError("secretariat_reconciliation_unavailable","rejected");
       if (process.env.VERCEL_ENV === "production") await assertProductionPolicy(scope,access,options);
       if (input.eventId) {
         const data = await ownedEvent(input.bookingId, input.eventId);
@@ -352,6 +407,7 @@ export function createBookingProviderWithAccess(scope: TenantScope, access: Cale
       return eventResult(provider, event);
     },
     async update(input) {
+      if(options.requireSecretariatInvitation)throw new BookingProviderError("secretariat_invitation_required", "rejected");
       await assertTestWritePolicy(scope, access,options); assertWrite(access, input.kind); assertTimes(input);
       const existing = await ownedEvent(input.bookingId, input.eventId);
       if (!existing || existing.status === "cancelled" || existing.isCancelled === true) throw new BookingProviderError("provider_event_missing", "rejected");
@@ -364,6 +420,7 @@ export function createBookingProviderWithAccess(scope: TenantScope, access: Cale
       return writtenEventResult(provider, data, input);
     },
     async delete(input) {
+      if(options.requireSecretariatInvitation)throw new BookingProviderError("secretariat_invitation_required", "rejected");
       await assertTestWritePolicy(scope, access,options); assertWrite(access);
       const existing = await ownedEvent(input.bookingId, input.eventId);
       if (!existing || existing.status === "cancelled" || existing.isCancelled === true) return;

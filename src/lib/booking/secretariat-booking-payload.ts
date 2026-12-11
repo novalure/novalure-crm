@@ -21,7 +21,7 @@ const zone = z.string().min(1).max(80).refine(value => {
   catch { return false; }
 });
 const summary = z.strictObject({ startsAt: instant, timeZone: zone,
-  kind: z.enum(["phone", "teams"]), location: z.literal("") });
+  kind: z.literal("teams"), location: z.literal("") });
 const actualSchema = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("availability"), body: z.strictObject({ date }) }),
   z.strictObject({ action: z.literal("hold"), body: z.strictObject({ startsAt: instant,
@@ -33,9 +33,44 @@ const actualSchema = z.discriminatedUnion("action", [
 ]);
 export type SecretariatBookingDispatch = z.infer<typeof actualSchema>;
 type ConfirmDispatch = Extract<SecretariatBookingDispatch, { action: "confirm" }>;
+export type SecretariatBookingSnapshot = Readonly<Exclude<SecretariatBookingDispatch, ConfirmDispatch>> |
+  Readonly<{ action: "confirm"; body: Readonly<Omit<ConfirmDispatch["body"], "summary"> & { summary: Readonly<ConfirmDispatch["body"]["summary"]> }> }>;
 export type SecretariatBookingChecked = Readonly<Exclude<SecretariatBookingDispatch, ConfirmDispatch>> |
   Readonly<{ action: "confirm"; body: Readonly<Omit<ConfirmDispatch["body"], "summary">>;
     summary: Readonly<ConfirmDispatch["body"]["summary"]> }>;
+
+/** Snapshot exactly the future dispatcher input, including confirm summary.
+ * Shape/normalization alone establishes no authority or consent. */
+export function snapshotSecretariatBookingDispatch(raw: unknown): SecretariatBookingSnapshot {
+  try {
+    const parsed=actualSchema.safeParse(raw);
+    if(!parsed.success)throw new Error("invalid");
+    const actual=parsed.data;
+    if(actual.action==="hold"){
+      const normalized=normalizeBookingRecipient(actual.body);
+      if(!normalized.recipientEmail || !/^[\x21-\x7e]+$/.test(actual.body.recipientEmail) ||
+          !/^[\x21-\x7e]+$/.test(normalized.recipientEmail))throw new Error("invalid");
+      actual.body.recipientEmail=normalized.recipientEmail;
+    }
+    if(actual.action==="confirm")Object.freeze(actual.body.summary);
+    Object.freeze(actual.body);
+    return Object.freeze(actual);
+  } catch { throw new BookingError("SECRETARIAT_BOOKING_PAYLOAD_INVALID",400); }
+}
+
+/** Local consistency only. The DB must still check the actual recipient,
+ * booking/session relationship, consent and current authority under lock. */
+export function matchesSecretariatDecisionScope(dispatch:SecretariatBookingSnapshot,decision:Readonly<{
+  availabilityDate:string;selectedStart:string;timeZone:string;appointmentKind:string;summaryDigest:string;holdKey:string;testRecipientDigest:string;
+}>):boolean {
+  if(dispatch.action==="availability")return dispatch.body.date===decision.availabilityDate;
+  if(dispatch.action==="hold")return dispatch.body.startsAt===decision.selectedStart&&dispatch.body.idempotencyKey===decision.holdKey&&
+    createHash("sha256").update(dispatch.body.recipientEmail,"utf8").digest("hex")===decision.testRecipientDigest;
+  if(dispatch.action==="confirm")return dispatch.body.summary.startsAt===decision.selectedStart&&
+    dispatch.body.summary.timeZone===decision.timeZone&&dispatch.body.summary.kind===decision.appointmentKind&&
+    crmPayloadDigest(dispatch.body.summary)===decision.summaryDigest;
+  return !("idempotencyKey" in dispatch.body)||dispatch.body.idempotencyKey===decision.holdKey;
+}
 
 /** Prepare and check the exact action and payload in the supplied CRM
  * transaction. For confirm, return the accepted lower-dispatcher body and
@@ -44,13 +79,11 @@ export type SecretariatBookingChecked = Readonly<Exclude<SecretariatBookingDispa
  * wired to a route: staged SQL denies, and there is no provider-side fence. */
 export async function authorizeSecretariatBookingPayload(tx: TenantTransaction,
   references: SecretariatBookingReferences, raw: unknown): Promise<SecretariatBookingChecked> {
-  let actual: SecretariatBookingDispatch;
+  let actual: SecretariatBookingSnapshot;
   let bound: SecretariatBookingReferences;
   try {
     bound = Object.freeze(structuredClone(references));
-    const parsed = actualSchema.safeParse(raw);
-    if (!parsed.success) throw new Error("invalid");
-    actual = parsed.data;
+    actual = snapshotSecretariatBookingDispatch(raw);
   } catch { throw new BookingError("SECRETARIAT_BOOKING_PAYLOAD_INVALID", 400); }
 
   if (actual.action !== bound.action ||
@@ -64,19 +97,8 @@ export async function authorizeSecretariatBookingPayload(tx: TenantTransaction,
 
   let recipientDigest: string | null = null;
   if (actual.action === "hold") {
-    let normalized: ReturnType<typeof normalizeBookingRecipient>;
-    try { normalized = normalizeBookingRecipient(actual.body); }
-    catch { throw new BookingError("SECRETARIAT_BOOKING_PAYLOAD_INVALID", 400); }
-    // Restrict this inactive pilot to ASCII so the DB can compare its exact
-    // normalization without locale-dependent Unicode case folding.
-    if (!normalized.recipientEmail || !/^[\x21-\x7e]+$/.test(actual.body.recipientEmail) ||
-        !/^[\x21-\x7e]+$/.test(normalized.recipientEmail))
-      throw new BookingError("SECRETARIAT_BOOKING_PAYLOAD_INVALID", 400);
-    actual.body.recipientEmail = normalized.recipientEmail;
-    recipientDigest = createHash("sha256").update(normalized.recipientEmail, "utf8").digest("hex");
+    recipientDigest = createHash("sha256").update(actual.body.recipientEmail, "utf8").digest("hex");
   }
-  if (actual.action === "confirm") Object.freeze(actual.body.summary);
-  Object.freeze(actual.body); Object.freeze(actual);
 
   await authorizeSecretariatBooking(tx, bound);
   let checked: { allowed: boolean } | null;

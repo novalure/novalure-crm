@@ -29,10 +29,13 @@ create table public.crm_secretariat_booking_pilot_grants (
  original_payload_hash text not null check(original_payload_hash~'^[a-f0-9]{64}$'),
  original_lead_id uuid not null,original_submission_id uuid not null,original_contact_id uuid not null,
  original_accepted_at timestamptz not null check(isfinite(original_accepted_at)),
- target_contact_id uuid not null,organizer_id uuid not null,publication_id uuid not null,appointment_type_id uuid not null,
+ target_contact_id uuid not null,test_recipient_digest text not null check(test_recipient_digest~'^[a-f0-9]{64}$'),organizer_id uuid not null,
+ organizer_name text not null check(length(organizer_name) between 1 and 120 and organizer_name !~ '[@[:cntrl:]]'),publication_id uuid not null,
+ publication_revision bigint not null check(publication_revision between 1 and 9007199254740991),appointment_type_id uuid not null,
  connection_id uuid not null,connection_revision bigint not null check(connection_revision>0),
  calendar_id text not null check(length(calendar_id) between 1 and 500),
  appointment_kind text not null check(appointment_kind in ('phone','teams')),
+ event_title text not null check(length(event_title) between 1 and 200 and event_title=btrim(event_title)),
  selected_start timestamptz not null check(isfinite(selected_start)),selected_end timestamptz not null check(isfinite(selected_end) and selected_end>selected_start),
  availability_date date not null, time_zone text not null check(length(time_zone) between 1 and 80),
  decision_id uuid not null unique,consent_reference uuid not null,summary_digest text not null check(summary_digest~'^[a-f0-9]{64}$'),
@@ -89,7 +92,7 @@ language plpgsql volatile security definer set search_path=pg_catalog,public as 
 declare g record;s record;
 begin
  if session_user<>'novalure_app' or p_session is null then return false;end if;
- select id,workspace_id,organizer_id,publication_id,assignment_id,binding_id,relation into s
+ select id,workspace_id,organizer_id,publication_id,publication_revision,assignment_id,binding_id,relation into s
    from public.booking_channel_sessions where id=p_session and channel='chat'
    and relation->>'source'='secretariat_pilot' and revoked_at is null and expires_at>clock_timestamp() for share;
  if not found or s.workspace_id::text is distinct from current_setting('app.tenant_id',true)
@@ -98,7 +101,7 @@ begin
    join public.crm_secretariat_booking_pilot_grants a on a.id=b.grant_id
    where b.session_id=s.id and s.binding_id=a.id::text and s.relation->>'sourceId'=a.id::text
      and s.workspace_id=a.workspace_id and s.organizer_id=a.organizer_id
-     and s.publication_id=a.publication_id and s.assignment_id=a.appointment_type_id
+     and s.publication_id=a.publication_id and s.publication_revision=a.publication_revision and s.assignment_id=a.appointment_type_id
      and a.revoked_at is null and a.not_before<=clock_timestamp() and a.expires_at>clock_timestamp() for share of a,b;
  if not found then return false;end if;
  perform 1 from public.crm_studio_service_principals where id=g.principal_id and workspace_id=g.workspace_id
@@ -186,7 +189,7 @@ begin
    join public.contacts target on target.id=a.target_contact_id and target.workspace_id=a.workspace_id
    where s.id=p_session and s.binding_id=a.id::text and s.relation->>'source'='secretariat_pilot'
      and s.relation->>'sourceId'=a.id::text and s.workspace_id=a.workspace_id and s.organizer_id=a.organizer_id
-     and s.publication_id=a.publication_id and s.assignment_id=a.appointment_type_id
+     and s.publication_id=a.publication_id and s.publication_revision=a.publication_revision and s.assignment_id=a.appointment_type_id
      and s.revoked_at is null and s.expires_at>clock_timestamp() and a.revoked_at is null
      and a.not_before<=clock_timestamp() and a.expires_at>clock_timestamp() for share of a,b,s,target;
  if not found then return false;end if;
@@ -226,6 +229,16 @@ exception when insufficient_privilege then return false;
 end $fn$;
 revoke all on function public.crm_secretariat_booking_check_payload(uuid,text,uuid,uuid,timestamptz,text,text,date)
  from public,novalure_app,novalure_tenant_app;
+
+-- A dedicated executor may already exist when this inactive stage is
+-- installed. Remove any direct default-ACL grants to it as well; independent
+-- review must still check every effective/inherited right and role edge.
+do $acl$ begin
+ if to_regrole('novalure_secretariat_booking_executor') is not null then
+   execute 'revoke all on public.crm_secretariat_booking_pilot_grants,public.crm_secretariat_booking_pilot_sessions from novalure_secretariat_booking_executor';
+   execute 'revoke all on function public.crm_secretariat_booking_pilot_immutable(),public.crm_secretariat_booking_pilot_keep_binding(),public.crm_secretariat_booking_session_check(uuid),public.crm_secretariat_booking_check(uuid,uuid,text,uuid,uuid,timestamptz,uuid,text,uuid),public.crm_secretariat_booking_check_payload(uuid,text,uuid,uuid,timestamptz,text,text,date) from novalure_secretariat_booking_executor';
+ end if;
+end $acl$;
 
 -- Existing Booking functions, ownership and ACLs are intentionally untouched.
 -- No session issuer, grant registration endpoint, or runtime EXECUTE is added.

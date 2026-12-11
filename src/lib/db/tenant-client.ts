@@ -34,7 +34,15 @@ export type TenantTransactionOptions = Readonly<{
   statementTimeoutMs?: number;
   /** Optional bounded checkout for server-only operations using nested leases. */
   poolAcquireTimeoutMs?: number;
+  /** Require an explicit COMMIT command acknowledgement for sensitive callers. */
+  requireExplicitCommit?: boolean;
+  /** Optional server-derived deadline, checked with the DB clock on both sides of COMMIT. */
+  commitDeadline?: () => string;
 }>;
+
+export class TenantCommitDeadlineError extends Error {
+  constructor(public readonly outcome:"EXPIRED"|"UNCONFIRMED") {super("Tenant commit deadline was not confirmed");}
+}
 
 const uuidPattern =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -195,6 +203,7 @@ export async function withTenantTransaction<Result>(
   const client = await acquireTenantClient(pool, options.poolAcquireTimeoutMs);
   let active = false;
   let released = false;
+  let commitAcknowledged = false;
   let queryFailure: unknown;
   let pendingQuery: Promise<unknown> = Promise.resolve();
 
@@ -246,12 +255,32 @@ export async function withTenantTransaction<Result>(
     // Repositories may catch SQL failures. PostgreSQL then treats COMMIT as
     // ROLLBACK; never return a successful business result from an aborted tx.
     if (queryFailure) throw queryFailure;
+    const deadline=options.commitDeadline?.();
+    if(options.commitDeadline){
+      if(typeof deadline!=="string"||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(deadline)||
+        !Number.isFinite(Date.parse(deadline))||new Date(deadline).toISOString()!==deadline)throw new Error("Tenant commit deadline is invalid");
+      const before=await client.query<{valid:boolean}>("select clock_timestamp() < $1::timestamptz as valid",[deadline]);
+      if(before.rows.length!==1||before.rows[0]?.valid!==true)throw new Error("Tenant commit deadline expired");
+    }
     active = false;
     const committed = await client.query("commit");
-    if (committed.command && committed.command !== "COMMIT") throw new Error("Tenant transaction did not commit");
+    if (((options.requireExplicitCommit||options.commitDeadline) && committed.command !== "COMMIT") ||
+        (committed.command && committed.command !== "COMMIT")) throw new Error("Tenant transaction did not confirm commit");
+    commitAcknowledged=true;
+    if(deadline!==undefined){
+      let after:QueryResult<{valid:boolean}>;
+      try {after=await client.query<{valid:boolean}>("select clock_timestamp() < $1::timestamptz as valid",[deadline]);}
+      catch {throw new TenantCommitDeadlineError("UNCONFIRMED");}
+      if(after.rows.length!==1||typeof after.rows[0]?.valid!=="boolean")throw new TenantCommitDeadlineError("UNCONFIRMED");
+      if(!after.rows[0]!.valid)throw new TenantCommitDeadlineError("EXPIRED");
+    }
     return result;
   } catch (error) {
     active = false;
+    if(commitAcknowledged){
+      if(error instanceof TenantCommitDeadlineError&&error.outcome==="UNCONFIRMED"){client.release(true);released=true;}
+      throw error;
+    }
     try {
       await client.query("rollback");
     } catch {

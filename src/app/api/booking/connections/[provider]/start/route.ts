@@ -13,10 +13,10 @@ export async function GET(request:Request,context:{params:Promise<{provider:stri
   const {provider} = await context.params;
   if (provider !== "google" && provider !== "microsoft") return Response.json({error:"calendar_provider_invalid"},{status:400});
   try {
-    const {state,codeChallenge} = await createBookingOAuthState({workspaceId:auth.session.workspaceId,actorId:auth.session.userId},provider);
+    const {state,codeChallenge,oidcNonce} = await createBookingOAuthState({workspaceId:auth.session.workspaceId,actorId:auth.session.userId},provider);
     const trustedOrigin = getTrustedAppOrigin();
     return NextResponse.redirect(getOAuthAuthorizationUrl({provider,state,codeChallenge,requestUrl:trustedOrigin,
-      trustedOrigin,...(provider === "microsoft" ? {microsoftAuthority:bookingMicrosoftAuthority()} : {})}));
+      trustedOrigin,...(provider === "microsoft" ? {microsoftAuthority:bookingMicrosoftAuthority(),microsoftNonce:oidcNonce} : {})}));
   } catch (error) {
     return Response.json({error:error instanceof BookingConnectionError ? error.code : "calendar_oauth_unavailable"},
       {status:error instanceof BookingConnectionError ? error.status : 503,headers:{"cache-control":"private, no-store"}});

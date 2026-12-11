@@ -333,7 +333,7 @@ export async function createBookingOAuthState(scope: TenantScope, provider: Book
     (state_hash,nonce_hash,provider,workspace_id,user_id,return_to,code_verifier_encrypted,expires_at)
     values($1,$2,$3,$4,$5,'/booking',$6,to_timestamp($7))`,[hashOAuthState(signed.state),hashOAuthState(signed.nonce),provider,
       scope.workspaceId,scope.actorId,encryptOAuthStateSecret(signed.codeVerifier),signed.expiresAt]));
-  return {state:signed.state,codeChallenge:signed.codeChallenge};
+  return {state:signed.state,codeChallenge:signed.codeChallenge,oidcNonce:signed.nonce};
 }
 export async function consumeBookingOAuthState(scope: TenantScope, provider: BookingProvider, value: string | null) {
   const parsed = parseSignedOAuthState(value,provider);
@@ -342,5 +342,5 @@ export async function consumeBookingOAuthState(scope: TenantScope, provider: Boo
     set consumed_at=now() where state_hash=$1 and nonce_hash=$2 and provider=$3 and workspace_id=$4 and user_id=$5
     and return_to='/booking' and consumed_at is null and expires_at>now() returning code_verifier_encrypted as encrypted`,
   [hashOAuthState(value),hashOAuthState(parsed.nonce),provider,scope.workspaceId,scope.actorId]));
-  return row ? {codeVerifier:decryptOAuthStateSecret(row.encrypted),returnTo:"/booking",userId:scope.actorId,workspaceId:scope.workspaceId} : null;
+  return row ? {codeVerifier:decryptOAuthStateSecret(row.encrypted),returnTo:"/booking",userId:scope.actorId,workspaceId:scope.workspaceId,oidcNonce:parsed.nonce} : null;
 }

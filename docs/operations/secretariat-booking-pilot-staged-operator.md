@@ -1,99 +1,39 @@
-# Secretariat booking pilot: inactive staged installation plan
+# Secretariat booking pilot: inactive staged database work
 
-This is a preparation for an isolated, synthetic database rehearsal, not an
-installer, deployment instruction, authorization to alter a real target, or
-evidence that the stage was applied. The pilot has no active grant, session,
-provider effect, or customer recipient. The current staged checks intentionally
-deny and their runtime EXECUTE privileges are revoked. Preserve both limits.
+This document describes local, unapplied work. It is not a production installation instruction or proof of a functioning booking. The public dispatcher rejects the pilot source, no pilot grant or session is issued, and the original session, action and payload checks remain hard-denied without runtime EXECUTE. No provider invitation is enabled.
 
-**Known target blocker:** The coordinator's current read-only production
-catalog check found that the existing Booking function owner has `BYPASSRLS`.
-That owner does not satisfy this stage's required no-BYPASS role check, so
-the two-owner sequence below cannot be applied there as written. A separate
-owner transfer or no-BYPASS execution arrangement, including preservation of
-the existing function's complete rights and behavior, has not been designed or
-approved. Do not change any live owner to make this stage pass.
+The three existing staged files, in order, are `studio_secretariat_booking_prepare.sql`, `studio_secretariat_booking_pilot.sql` and `studio_secretariat_booking_finalize.sql`. The prepare/finalize phases run as the original table/schema operator in one transaction. Between them the pilot phase runs as the existing non-login, no-BYPASS Studio metadata owner. The pilot does not replace `booking_channel_upstream_allowed`, change its owner, or change its ACL. The temporary schema CREATE and exact column REFERENCES leases are removed before commit. Scoped SELECT and lock-only UPDATE privileges and RLS policies are intended to remain; their safety and effective privileges must be verified for the actual target rather than inferred from the file.
 
-Use the existing protected operator and the transaction/lease pattern in
-`website-sales-service-identity-cutover.md` and `studio-followup-service.md`.
-The local fixture `scripts/lib/studio-followup-profile-fixture.ts` illustrates
-that pattern; its synthetic owner and role names do not prove a real target's
-owner, role edges or rights. Do not copy fixture credentials or business data.
+The schema-owner guard permits the direct public-schema owner, or the actual owner of the current database when `public` is owned by `pg_database_owner`. The contacts-policy exception is limited to the exact owner-only expression observed in the isolated fixture, the expected policy name and role/profile, and a table owner distinct from the metadata owner. Other applicable permissive SELECT/UPDATE policies fail the guard. Whitespace normalization does not change the permitted expression. The real target's schema owner, policy expression, ownership, membership edges, ACLs and FORCE-RLS profile remain to be verified.
 
-## Bind and inspect before a rehearsal
+An isolated disposable PostgreSQL fixture has exercised installation and rollback, restoration of temporary role/schema rights, preservation of the original Booking authorizer, empty forced-RLS pilot tables, runtime EXECUTE denial, and rejection of a modified public contacts policy. This is a local synthetic result, not a production upgrade or end-to-end business test.
 
-1. Pin the reviewed commit and exact bytes of
-   `migrations/staged/studio_secretariat_booking_pilot.sql`, the existing
-   booking function and the prerequisite Studio stages. Check the actual
-   isolated target, migration ledger and a verified recovery point. Do not
-   replay an already installed stage. A partial or unknown installation stays
-   held for reconciliation.
-2. Read the actual owners and ACLs for `public`,
-   `booking_channel_upstream_allowed(uuid)`, `crm_studio_service_principals`,
-   `crm_studio_source_grants`, `booking_calendar_connections`,
-   `booking_publication_assignments` and `booking_channel_sessions`. Record
-   membership edges including grantor and ADMIN/INHERIT/SET, effective schema
-   and column privileges, function owner/definition/security attributes/ACL,
-   FORCE-RLS and applicable policies. Capture only catalog metadata, never
-   credentials, contact details, mailbox data or raw booking records.
-   Include effective `public` schema USAGE, EXECUTE on the exact helper
-   functions used by the stage (including `digest`, `booking_actor_allowed`
-   and the Studio source matcher), and the RLS and lock permissions needed by
-   the intended closed checks. Missing privileges remain a blocker; do not
-   silently expand the staged role to make a check appear successful.
-3. Identify the existing non-login, non-inheriting Booking function owner and
-   the original Studio metadata owner from this target. The stage must execute
-   as the actual Booking function owner and enforces its own role, definition,
-   search-path and ACL preconditions. If either owner, a prerequisite, the
-   grantor, the protected operator's authority or the target differs from the
-   reviewed two-owner plan, stop; do not adopt a similarly named role.
-4. Compute the exact missing privileges from the baseline. Creating the
-   staged tables requires REFERENCES on the two Studio `id` columns and on the
-   exact referenced Booking columns: `(workspace_id,user_id,id)` for calendar
-   connections, `(workspace_id,organizer_id,id)` for assignments, and `id` for
-   sessions. Ownership or existing grants may already provide these. Do not
-   assume a whole-table grant is needed or revoke a pre-existing edge. If a
-   different third owner must grant a privilege, hold the plan for review.
+Three additional, separate drafts prepare an Owner-decision record, a personal Owner/MFA check and a transaction-bound nonce record. Their source is in `studio_secretariat_booking_owner_decision_metadata.sql`, `studio_secretariat_booking_owner_decision_identity.sql`, and `studio_secretariat_booking_transport.sql`. They make no runtime or cross-role EXECUTE grant. Isolated tests may use temporary grants solely in a disposable fixture; such grants are not deployment instructions. Decision preparation time and the database record timestamp are distinct. A database record or valid signature alone does not establish that an Owner saw and approved the exact decision.
 
-## One bounded transaction, only after qualification
+`studio_secretariat_booking_claim.sql` is an additional closed preflight draft. It compares a nonce from the same database transaction with actual action bytes and performs preliminary grant/session/payload checks, then always denies before budget or operation writes. It is not a claim implementation, does not verify Ed25519 or OIDC itself and has no runtime EXECUTE. A separate restricted executor cannot use the existing Studio source helpers as-is: those helpers require `session_user='novalure_app'`. Their safe replacement or bridge needs its own review and isolated evidence.
 
-An authorized operator uses the existing direct, transaction-capable protected
-database path and finite exclusive slot. Bound the exact lock, statement and
-idle-transaction timeouts and the effect/cleanup deadline before starting. On
-one connection, capture the baseline, start one transaction, and use only the
-original, verified grantors to establish the minimal temporary SET, public
-schema CREATE and missing column REFERENCES capabilities. Use SET without
-ADMIN or INHERIT. Preserve pre-existing privileges and membership options.
+`studio_secretariat_booking_claim_binding.sql` prepares an immutable mapping from a same-transaction nonce to an already existing channel operation. It returns `BOUND` only for an initial matching attempting operation and `REPLAY` for an identical previously bound operation, including a retry with a fresh nonce. It neither creates a channel operation nor establishes signature/host authority, and has no runtime EXECUTE. A future host must treat `REPLAY` as a read/reconciliation path, not a new effect.
 
-Set the local role to the verified Booking function owner and apply the exact
-pinned stage once. Reset the role. Using the same original grantors, remove only
-capabilities added by this attempt, before commit. Compare actual role edges,
-grantors, schema/column ACLs and original protected objects with the baseline;
-check that the new objects have forced RLS and the pilot checks remain deny-only.
-Compare complete ACLs and effective rights for every newly created table and
-function against the reviewed allowlist, including PUBLIC, both runtime roles,
-object owners, inherited/default-ACL grantees, and BYPASSRLS effects. Revoking
-only the roles named in the stage does not prove that no other role has access.
-Verify that the replacement of the existing booking authorizer retained its owner,
-security attributes and ACL, with only the reviewed inactive pilot branch added.
+`studio_secretariat_booking_executor_claim_hold.sql` is a further, unqualified draft for claiming only a hold in the existing channel tables. It uses the actual signed action snapshot and same-transaction nonce, rechecks source, organizer, contact and published calendar, serializes the session, and attempts to combine idempotency, session counters, the existing hold budget and operation binding in one transaction. An identical replay returns the existing operation and still consumes one session request count; it must not dispatch another effect. The necessary scoped operation/session/budget write privileges and some read columns do not exist in the current stages. In particular, row visibility must cover every active hold used by the limit before a positive result can be trusted. No runtime EXECUTE is granted, and this file has not established a working claim, signature verification, provider fence or production readiness.
 
-Commit only if the stage and every applicable readback succeed before the
-deadline. Any failure or uncertain result requires rollback and catalog/ledger
-reconciliation; never infer a successful cleanup from a lost acknowledgement.
-No business-authorization grant, pilot session, credential, provider call or
-scheduler activation is part of this operation; only the temporary technical
-rights described above may be granted and restored. A committed additive schema
-is retained across code rollback; do not remove historic records or downgrade protective
-boundaries.
+`studio_secretariat_booking_effect_preflight.sql` separately compares the invitation's booking/operation and recipient with the scoped grant, session and actual CRM rows. It always returns FALSE and cannot authorize provider transmission. The required least-privilege reads for `recipient_name` and confirmation `consent_at` are not present in the three base stages; they must not be silently added to make this draft appear ready.
 
-## Evidence still required
+The newer `studio_secretariat_booking_executor_effect.sql` is also closed. It prepares checks over a fresh transaction-bound nonce, prior hold/confirm bindings, the locked booking and connection, and facts derived from the exact Graph body. Its return remains FALSE. The v2 Owner decision includes the exact title and must compare it with the locked publication revision; the new personal-Owner publication RLS stage is unqualified and deliberately cannot install. The actual provider call must be held inside an independently reviewed cross-context fence, and the Owner must see and explicitly confirm the v2 candidate. None of those properties is established by the SQL comparison alone.
 
-Before any real application, prove the exact two-owner and grantor arrangement,
-minimal temporary REFERENCES feasibility and revocation without changing the
-baseline, all original ACL/RLS/owner preservation, forced denial of the pilot,
-and unchanged existing booking behavior in the existing isolated PostgreSQL
-fixture. Record actual SQL execution, cleanup and results for that exact revision
-and environment; static inspection alone is not that evidence. Exact-revision
-independent review, applicable CI, branch protection and target-specific release
-gates remain separate. Provider-side effect fencing, authenticated operator
-decision, session issuance and current booking rights are not supplied here.
+The v2 candidate also names the locked Organizer and includes a digest of the one internally authorized synthetic test recipient. Its private Owner-only preview returns the address and an internal deadline; the server must check that deadline before and after the database commit, remove it before the no-store display, and never write the address or digest to ordinary logs. The candidate's `testConsent:true` is an explanation awaiting a personal Owner confirmation, not evidence that the recipient consented. A separate revocable test-target registry and an immutable Owner-test receipt are staged; no protected operator issuance process or real Owner display/confirmation has yet been qualified. The confirm claim is explicitly denied before any write while this evidence remains unqualified.
+
+For an unknown Microsoft create outcome, the existing booking core keeps a processing/uncertain record and looks up the operation marker instead of treating a missing event as permission to create again. Multiple matches remain ambiguous. Its existing single-match reconciliation checks the ownership marker but does not yet compare all actual event details with the v2 Owner decision before finalizing; in particular, organizer identity/address requires a trustworthy mapping rather than assuming an account label is the Graph organizer address. Pilot status/reconciliation must remain closed until that comparison and its write effects are independently qualified. Microsoft describes `transactionId` as a way to avoid redundant event POSTs after retry, but does not state an exactly-once or retention guarantee in the [event resource documentation](https://learn.microsoft.com/en-us/graph/api/resources/event). It is not proof that an absent lookup permits a repeat.
+
+The current dedicated executor races its callback against a deadline and can release the connection while an external request continues. Therefore it cannot presently hold a database fence reliably through Graph transport. Cancellation or process death can leave a provider outcome unknown even after the database connection ends; never infer that no event was created or blindly repeat the create from a timeout.
+
+A future fence needs a durable, unique confirm intent before transport, a current locked authority and exact body comparison immediately before the single send, and an executor that cannot release the lock merely because a callback deadline wins while that send is still running. Once the remote request is sent, an abort, process crash or database disconnect cannot prove that Graph did not receive it. PostgreSQL and Graph do not share an atomic commit: revocation after dispatch cannot retroactively cancel an already in-flight request. Such cases must remain UNKNOWN until a separately authorized reconciliation positively matches the actual event, or be escalated for human review; no automatic create retry follows from an empty or ambiguous lookup. The precise in-flight revocation semantics require an explicit design and evidence before enabling the pilot.
+
+Separate `executor_principal`, `executor_source` and `executor_transport` SQL drafts prepare a narrow bridge for the real `novalure_secretariat_booking_executor` login. They create no role and grant no runtime EXECUTE. The principal lookup trusts claims only after the protected host verifies OIDC; the source check binds and locks the existing synthetic Studio chain; the transport records a nonce but does not check Ed25519 itself. These drafts do not authorize any booking, and their source, role/ACL and concurrency checks require separate isolated verification.
+
+The separate `organizer_scope` and `organizer_gate` drafts pass only a boolean between the existing metadata owner and the original table owner. The latter can have BYPASSRLS; it refuses to operate if the three relevant tables have RLS enabled or their owner differs, and holds relation and exact organizer/identity/module row locks. A metadata wrapper checks the reviewed function bodies, owner, ACL and attributes. A synthetic isolated test does not prove that the real target has this exact catalog, or that its operator/DDL boundary is safe.
+
+The separate session issuer and issuer-rights drafts use the existing publication, session and rate-bucket tables. The proposed host must derive the existing IP-HMAC from the actual trusted platform request, not the signed body; SQL cannot establish that origin. The scoped session INSERT uses the exact same-transaction nonce and canonical session request. These rights and the new budget trigger require independent RLS/ACL, race and existing-role compatibility tests. There is no runtime grant or publication of these changes.
+
+Before a future integration can be considered, the remaining work includes a protected fresh candidate read and explicit personal confirmation, a separately issued pilot signing key, authenticated workload and action/payload-bound proof, one-transaction nonce/claim handling, actual recipient and calendar binding, and an unavoidable Microsoft invitation effect fence. The source machine actor and the organizer may differ; their existing RLS contexts cannot simply be assumed interchangeable. Provider uncertainty and reconciliation also remain open. None of the drafts authorizes updating or cancelling a real event.
+
+Do not install these drafts or grant privileges on a real target on the basis of this document. Exact-revision review, applicable CI, actual target catalog and role evidence, a reviewed finite operator procedure, and all applicable release and business-action gates remain separate requirements.

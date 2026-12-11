@@ -37,6 +37,7 @@ type ProviderConnectionRow = {
 
 type TokenResponse = {
   access_token?: string;
+  id_token?: string;
   error?: string;
   error_description?: string;
   expires_in?: number;
@@ -238,6 +239,8 @@ export function getOAuthAuthorizationUrl(input: {
   /** Server-configured binding for the employee-scoped booking flow. */
   trustedOrigin?: string;
   microsoftAuthority?: string;
+  /** Server-generated booking-state nonce; verify only after state consumption. */
+  microsoftNonce?: string;
 }) {
   const origin = input.trustedOrigin || getAppOrigin(input.requestUrl);
   const redirectUri = getRedirectUri(input.provider, origin);
@@ -270,6 +273,10 @@ export function getOAuthAuthorizationUrl(input: {
   url.searchParams.set("response_mode", "query");
   url.searchParams.set("scope", defaultScopes.microsoft.join(" "));
   url.searchParams.set("state", input.state);
+  if(input.microsoftNonce!==undefined){
+    if(!/^[A-Za-z0-9_-]{32,128}$/.test(input.microsoftNonce))throw new Error("Microsoft OIDC nonce is invalid");
+    url.searchParams.set("nonce",input.microsoftNonce);
+  }
   url.searchParams.set("code_challenge", input.codeChallenge);
   url.searchParams.set("code_challenge_method", "S256");
   return url.toString();

@@ -41,6 +41,17 @@ test("staged secretariat booking remains denied in the isolated fixture", { time
         await installer.query(`set local role ${META}`);
         await installer.query(await readStage("pilot"));
         await installer.query("reset role");
+        if (!shouldCommit) {
+          // A PUBLIC policy with the same name but different semantics must
+          // never inherit the exception. Change it only inside a savepoint in
+          // this disposable cluster, then restore it before the valid install.
+          await installer.query("savepoint different_public_policy");
+          await installer.query("alter policy web_expose_owner_read on public.contacts using (true)");
+          await assert.rejects(installer.query(await readStage("finalize")), (error: unknown) =>
+            typeof error === "object" && error !== null && "code" in error && error.code === "42501" &&
+            "message" in error && error.message === "SECRETARIAT_BOOKING_PREEXISTING_ACL_OR_POLICY");
+          await installer.query("rollback to savepoint different_public_policy");
+        }
         await installer.query(await readStage("finalize"));
         await installer.query(`revoke ${META} from neondb_owner granted by current_user`);
         assert.deepEqual(await edges(installer), beforeEdges, "Temporary SET edge must be restored exactly");

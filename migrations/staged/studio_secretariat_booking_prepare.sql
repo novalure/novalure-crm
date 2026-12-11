@@ -10,7 +10,9 @@ begin
     or pg_has_role('crm_website_sales_metadata_owner','novalure_tenant_app','MEMBER')
     or not exists(select 1 from pg_roles where rolname='crm_website_sales_metadata_owner'
       and not(rolcanlogin or rolinherit or rolsuper or rolbypassrls or rolcreatedb or rolcreaterole or rolreplication))
-    or not exists(select 1 from pg_namespace where nspname='public' and nspowner=current_user::regrole)
+    or not exists(select 1 from pg_namespace n where n.nspname='public' and
+      (n.nspowner=current_user::regrole or (n.nspowner='pg_database_owner'::regrole and
+        exists(select 1 from pg_database d where d.datname=current_database() and d.datdba=current_user::regrole))))
     or has_schema_privilege('crm_website_sales_metadata_owner','public','CREATE')
   then raise exception 'SECRETARIAT_BOOKING_PREPARE_OWNER_REQUIRED' using errcode='42501';end if;
   foreach t in array array['booking_calendar_connections','booking_publication_assignments','booking_channel_sessions',

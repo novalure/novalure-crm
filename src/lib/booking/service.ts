@@ -15,12 +15,16 @@ import { createGoogleMapsRouter } from "./maps";
 import { createBookingTravelChecker, travelAppointments, TravelCheckError, type DrivingRouter, type TravelProof } from "./travel";
 import { bookingCalendarInvitation, normalizeBookingRecipient, syncBookingMessages } from "./messages";
 import { resolveBookingPropertyLocation } from "./property-locations";
+import { authorizeSecretariatInvitationEffect } from "./secretariat-booking-effect";
+import { matchesSecretariatGraphBooking } from "./secretariat-graph-facts";
 export type BookingServiceOptions = TenantTransactionOptions & {
   providerFactory?: BookingProviderFactory; now?:()=>number;
   connectionResolver?:(scope:TenantScope,provider:BookingProviderName)=>Promise<{connectionId:string;calendarId:string;revision:number}>;
   drivingRouter?:DrivingRouter;
   /** Server-created channel authorization, rechecked after forecasts and before writes. */
   authorize?:(tx:TenantTransaction,fresh:AppSession)=>Promise<void>;
+  /** Future trusted host only. Reference alone gives no authority; DB must verify it. */
+  secretariatPilotSessionId?:string;
 };
 const clock=(options:BookingServiceOptions)=>options.now?.()??Date.now();
 const scope=(session:AppSession)=>({workspaceId:session.workspaceId,actorId:session.userId});
@@ -43,8 +47,14 @@ async function connection(session:AppSession,provider:BookingProviderName,option
 }
 async function adapter(session:AppSession,provider:BookingProviderName,options:BookingServiceOptions) {
   assertRuntime(options);
+  const pilotSessionId=options.secretariatPilotSessionId;
+  if(pilotSessionId!==undefined){
+    assertCrmUuid(pilotSessionId);
+    if(provider!=="microsoft"||options.providerFactory)throw new BookingError("SECRETARIAT_BOOKING_ADAPTER_FORBIDDEN",403);
+  }
   if(options.providerFactory)return options.providerFactory(scope(session),provider);
   return createBookingProvider(scope(session),provider,{pool:options.pool,statementTimeoutMs:options.statementTimeoutMs,
+    ...(pilotSessionId!==undefined?{requireSecretariatInvitation:true}:{}),
     withInvitationWrite:(effect,write)=>withBookingTransaction(session,async(tx,fresh)=>{
       await bookingResourceLock(tx,fresh);
       try {
@@ -52,6 +62,16 @@ async function adapter(session:AppSession,provider:BookingProviderName,options:B
         const row=await readBooking(tx,fresh,effect.bookingId),invitation=await bookingCalendarInvitation(tx,fresh,row,true);
         if(row.operationId!==effect.operationId||!invitation||invitation.email!==effect.email||invitation.name!==effect.name)
           throw new BookingError("BOOKING_INVITATION_CHANGED",409);
+        if(pilotSessionId!==undefined){
+          const facts=effect.graphFacts,rules=row.operationTarget?.rules??row.rules;
+          const currentConnection=await verifyConnection(tx,fresh,{connectionId:row.connectionId,calendarId:row.calendarId,revision:row.connectionRevision});
+          if(!matchesSecretariatGraphBooking(facts,{workspaceId:fresh.workspaceId,organizerId:fresh.userId,bookingId:row.id,
+            operationId:row.operationId,calendarId:row.calendarId,connectionId:row.connectionId,connectionRevision:row.connectionRevision,
+            accountId:currentConnection.accountId,title:row.title,startsAt:row.startsAt,endsAt:row.endsAt,
+            kind:row.kind,operationKind:row.operationKind,location:rules.location,recipientEmail:invitation.email,recipientName:invitation.name}))
+            throw new BookingError("SECRETARIAT_GRAPH_CHANGED",409);
+          await authorizeSecretariatInvitationEffect(tx,pilotSessionId,effect);
+        }
       } catch(error) { throw new BookingProviderError(error instanceof BookingError?error.code:"booking_invitation_unavailable","rejected"); }
       return write();
     },options),
@@ -63,6 +83,7 @@ async function verifyConnection(tx:TenantTransaction,session:AppSession,c:{conne
   if(process.env.VERCEL_ENV==="production"||bookingRuntimeMode()==="production")try {
     await assertBookingActivation(scope(session),{provider:current.provider,accountId:current.accountId,connectionId:c.connectionId,calendarId:c.calendarId},{tx});
   }catch(error){throw new BookingProviderError(error instanceof BookingError?error.code:"booking_activation_unavailable","rejected");}
+  return current;
 }
 async function verifyCurrentBinding(session:AppSession,row:BookingRecord,options:BookingServiceOptions) {
   return withBookingTransaction(session,async(tx,fresh)=>{
@@ -269,7 +290,13 @@ export async function confirmBooking(session:AppSession,id:string,options:Bookin
   try{await verifyCurrentBinding(session,claimed.row,options);return await finish(session,claimed.row,await provider.create(await providerWrite(session,claimed.row,options)),options);}catch(error){return providerFailure(session,claimed.row,error,options);}
 }
 export async function getBookingStatus(session:AppSession,id:string,options:BookingServiceOptions={}) {
-  assertCrmUuid(id);const row=await withBookingTransaction(session,async(tx,fresh)=>{await expireBookingHolds(tx,fresh,clock(options));return readBooking(tx,fresh,id);},options);
+  const isSecretariatPilot=options.secretariatPilotSessionId!==undefined;
+  assertCrmUuid(id);const row=await withBookingTransaction(session,async(tx,fresh)=>{
+    if(!isSecretariatPilot)await expireBookingHolds(tx,fresh,clock(options));return readBooking(tx,fresh,id);
+  },options);
+  // Do not turn a single marker match, 404, or cancellation into an outcome
+  // until v2, recipient and actual organizer identity are transaction-bound.
+  if(isSecretariatPilot)return row;
   if(!["confirmed","uncertain","processing","conflict"].includes(row.state)||!row.operationId)return row;
   const c=await connection(session,row.provider,options);matchingConnection(row,c);const provider=await adapter(session,row.provider,options);
   let event:ProviderEvent|null;try{event=await provider.lookup({operationId:row.operationId,bookingId:row.id,eventId:row.providerEventId??undefined});}catch{return row;}

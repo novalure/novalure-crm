@@ -24,6 +24,13 @@ test("temporary CREATE and REFERENCES leases have matching revocations", () => {
     assert.ok(finalize.includes(`revoke references(${columns}) on public.${table} from crm_website_sales_metadata_owner;`));
   }
 });
+test("schema ownership permits only direct owner or the actual database owner of pg_database_owner", () => {
+  for (const stage of [prepare, finalize]) {
+    assert.match(stage, /n\.nspowner=current_user::regrole/);
+    assert.match(stage, /n\.nspowner='pg_database_owner'::regrole\s+and\s+exists\(select 1 from pg_database d where d\.datname=current_database\(\) and d\.datdba=current_user::regrole\)/);
+    assert.doesNotMatch(stage, /pg_has_role\(current_user,\s*n\.nspowner/);
+  }
+});
 test("new tables and all RPCs grant no runtime access in the staged artifact", () => {
   assert.match(migration, /revoke all on public\.crm_secretariat_booking_pilot_grants,public\.crm_secretariat_booking_pilot_sessions from public,novalure_app,novalure_tenant_app;/i);
   assert.match(migration, /revoke all on function public\.crm_secretariat_booking_session_check\(uuid\) from public,novalure_app,novalure_tenant_app;/i);
@@ -57,6 +64,18 @@ test("scoped lock policies never authorize an actual update", () => {
   assert.equal((finalize.match(/ with check\(false\);/gi) ?? []).length, 6);
   assert.match(finalize, /pg_has_role\('crm_website_sales_metadata_owner','novalure_tenant_app','MEMBER'\)/);
   assert.ok(finalize.includes("policy.polcmd in('*','w','r')"));
+  assert.match(finalize, /t='contacts' and policy\.polname='web_expose_owner_read' and policy\.polcmd='r' and policy\.polpermissive/);
+  assert.match(finalize, /policy\.polroles=array\[0::oid\]/);
+  assert.match(finalize, /pg_get_expr\(policy\.polqual,policy\.polrelid\)/);
+  assert.match(finalize, /relowner from pg_class where oid=policy\.polrelid\)<>'crm_website_sales_metadata_owner'::regrole/);
+});
+test("the owner-only policy comparison tolerates whitespace but not other predicates", () => {
+  const allowed = "(CURRENT_USER = pg_get_userbyid(( SELECT pg_class.relowner FROM pg_class WHERE (pg_class.oid = ('contacts'::regclass)::oid))))";
+  const normal = value => value.trim().replace(/\s+/g, " ");
+  assert.equal(normal(allowed.replace(" FROM ", "\n   FROM\t")), allowed);
+  for (const changed of [allowed.replace("CURRENT_USER =", "CURRENT_USER <>"),
+    allowed.replace("pg_class.relowner", "pg_class.relnamespace"), `${allowed} OR true`])
+    assert.notEqual(normal(changed), allowed);
 });
 
 test("reserved source is denied before every dispatch branch and cannot be issued by the existing input validator", () => {
