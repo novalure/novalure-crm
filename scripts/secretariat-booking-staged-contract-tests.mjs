@@ -6,19 +6,23 @@ import test from "node:test";
 // provider fencing, migration applicability, or permission safety.
 const migration = readFileSync("migrations/staged/studio_secretariat_booking_pilot.sql", "utf8");
 const original = readFileSync("migrations/111_booking_public_channels.sql", "utf8");
-function functionText(text, declaration) {
-  const start = text.indexOf(declaration);
-  assert.notEqual(start, -1);
-  const end = text.indexOf("end $$;", start);
-  assert.notEqual(end, -1);
-  return text.slice(start, end + "end $$;".length);
-}
-test("staged session hook leaves all prior booking source branches byte-for-byte unchanged", () => {
-  const baseline = functionText(original, "create function public.booking_channel_upstream_allowed(p_session uuid)");
-  const candidate = functionText(migration, "create or replace function public.booking_channel_upstream_allowed(p_session uuid)")
-    .replace("create or replace function", "create function")
-    .replace(" elsif s.relation->>'source'='secretariat_pilot' and s.channel='chat' and s.relation->>'sourceId'=s.binding_id then\n  return public.crm_secretariat_booking_session_check(s.id);\n", "");
-  assert.equal(candidate, baseline);
+const prepare = readFileSync("migrations/staged/studio_secretariat_booking_prepare.sql", "utf8");
+const finalize = readFileSync("migrations/staged/studio_secretariat_booking_finalize.sql", "utf8");
+test("original Booking authorizer and its ACL are untouched", () => {
+  for (const stage of [prepare, migration, finalize]) {
+    assert.doesNotMatch(stage, /(?:create\s+or\s+replace|alter|drop)\s+function\s+public\.booking_channel_upstream_allowed/i);
+    assert.doesNotMatch(stage, /(?:grant|revoke)\s+.*\s+on\s+function\s+public\.booking_channel_upstream_allowed/i);
+  }
+  assert.match(original, /create function public\.booking_channel_upstream_allowed/);
+});
+test("temporary CREATE and REFERENCES leases have matching revocations", () => {
+  assert.match(prepare, /grant create on schema public to crm_website_sales_metadata_owner/i);
+  assert.match(finalize, /revoke create on schema public from crm_website_sales_metadata_owner/i);
+  for (const [table, columns] of [["booking_calendar_connections", "workspace_id,user_id,id"],
+    ["booking_publication_assignments", "workspace_id,organizer_id,id"], ["booking_channel_sessions", "id"]]) {
+    assert.ok(prepare.includes(`grant references(${columns}) on public.${table} to crm_website_sales_metadata_owner;`));
+    assert.ok(finalize.includes(`revoke references(${columns}) on public.${table} from crm_website_sales_metadata_owner;`));
+  }
 });
 test("new tables and all RPCs grant no runtime access in the staged artifact", () => {
   assert.match(migration, /revoke all on public\.crm_secretariat_booking_pilot_grants,public\.crm_secretariat_booking_pilot_sessions from public,novalure_app,novalure_tenant_app;/i);
@@ -42,14 +46,17 @@ test("staged SQL inserts no pilot authority or recipient address", () => {
   assert.doesNotMatch(migration, /\binsert\s+into\s+public\.crm_secretariat_booking_pilot_/i);
   assert.doesNotMatch(migration, /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i);
 });
-test("installer pins function security attributes and owner-only ACL before replacement", () => {
+test("installer requires a non-login non-bypass purpose owner", () => {
   const guard = migration.slice(migration.indexOf("do $guard$"), migration.indexOf("end $guard$;"));
-  for (const required of ["not rolsuper and not rolbypassrls", "not rolcanlogin", "not rolinherit",
-    "not rolcreatedb", "not rolcreaterole", "not rolreplication", "p.prosecdef", "not p.proleakproof", "not p.proisstrict", "not p.proretset",
-    "p.provolatile='v'", "p.proparallel='u'", "cardinality(p.proconfig)=1",
-    "search_path=pg_catalog,public", "aclexplode(p.proacl)", "acl.grantee=p.proowner",
-    "acl.grantor=p.proowner", "acl.privilege_type='EXECUTE'", "not acl.is_grantable"])
+  for (const required of ["current_user<>'crm_website_sales_metadata_owner'", "current_user=session_user",
+    "not rolsuper and not rolbypassrls", "not rolcanlogin", "not rolinherit", "not rolcreatedb", "not rolcreaterole", "not rolreplication"])
     assert.ok(guard.includes(required), `missing guard ${required}`);
+});
+test("scoped lock policies never authorize an actual update", () => {
+  assert.equal((finalize.match(/ for update to crm_website_sales_metadata_owner using\(/gi) ?? []).length, 6);
+  assert.equal((finalize.match(/ with check\(false\);/gi) ?? []).length, 6);
+  assert.match(finalize, /pg_has_role\('crm_website_sales_metadata_owner','novalure_tenant_app','MEMBER'\)/);
+  assert.ok(finalize.includes("policy.polcmd in('*','w','r')"));
 });
 
 test("reserved source is denied before every dispatch branch and cannot be issued by the existing input validator", () => {
