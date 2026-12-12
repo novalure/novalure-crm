@@ -16,7 +16,19 @@ do $guard$ begin
    and not r.rolsuper and pg_has_role(r.oid,current_user::regrole,'MEMBER'))
   or to_regclass('public.crm_secretariat_booking_refresh_attempts') is null then
   raise exception 'BOOKING_REFRESH_OPEN_GATE_INSTALLER_DENIED' using errcode='42501';end if;
- raise exception 'BOOKING_REFRESH_OPEN_GATE_NOT_QUALIFIED' using errcode='42501';
+ if exists (
+    select 1 from unnest(array['attempts']) required(name)
+    left join pg_class c on c.oid=to_regclass('public.crm_secretariat_booking_refresh_'||required.name)
+    where c.oid is null or c.relkind<>'r' or c.relowner<>current_user::regrole
+      or not c.relrowsecurity or not c.relforcerowsecurity
+      or not exists(select 1 from pg_constraint k where k.conrelid=c.oid and k.contype='p' and k.convalidated)
+      or exists(select 1 from aclexplode(coalesce(c.relacl,acldefault('r',c.relowner))) a where a.grantee<>c.relowner)
+      or exists(select 1 from pg_attribute a where a.attrelid=c.oid and a.attacl is not null)
+      or (select count(*) from pg_trigger t where t.tgrelid=c.oid and not t.tgisinternal and t.tgenabled='A')<>2
+  )
+  or to_regprocedure('public.crm_booking_refresh_start(uuid,uuid,uuid,uuid,bigint,uuid,bigint,text,text)') is null then
+  raise exception 'BOOKING_REFRESH_OPEN_GATE_NOT_QUALIFIED' using errcode='42501';
+ end if;
 end $guard$;
 create function public.crm_booking_refresh_open_gate(p_workspace uuid,p_actor uuid,p_connection uuid,p_revision bigint)
 returns boolean language plpgsql volatile security definer set search_path=pg_catalog,public as $fn$

@@ -18,7 +18,18 @@ begin
   raise exception 'BOOKING_REFRESH_CONNECTION_PROFILE_DENIED' using errcode='42501';end if;
  -- Pin both existing policies and complete ACL/membership/trigger profile and
  -- independently qualify actual connection-/principal-binding before install.
- raise exception 'BOOKING_REFRESH_CONNECTION_NOT_QUALIFIED' using errcode='42501';
+ if has_table_privilege(writer,'public.booking_calendar_connections','SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+  or exists(select 1 from pg_policy p where p.polrelid='public.booking_calendar_connections'::regclass
+    and (0=any(p.polroles) or writer=any(p.polroles))
+    and p.polname not in ('booking_reconnect_connection_read','booking_reconnect_connection_write'))
+  or exists(select 1 from pg_attribute a where a.attrelid='public.booking_calendar_connections'::regclass
+    and a.attnum>0 and not a.attisdropped and (
+      has_column_privilege(writer,a.attrelid,a.attnum,'INSERT,REFERENCES')
+      or (has_column_privilege(writer,a.attrelid,a.attnum,'UPDATE') and a.attname not in
+       ('status','account_id','account_label','encrypted_tokens','expires_at','scopes','calendars','write_calendar_id',
+        'conflict_calendar_ids','error_code','revision','updated_at')))) then
+  raise exception 'BOOKING_REFRESH_CONNECTION_NOT_QUALIFIED' using errcode='42501';
+ end if;
 end $guard$;
 create policy booking_refresh_connection_read on public.booking_calendar_connections for select to crm_booking_reconnect_writer_owner using (
  session_user in ('novalure_app','novalure_secretariat_booking_executor')

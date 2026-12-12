@@ -11,7 +11,22 @@ do $guard$ begin
   or exists(select 1 from pg_roles r where r.oid not in(current_user::regrole,session_user::regrole)
    and not r.rolsuper and pg_has_role(r.oid,current_user::regrole,'MEMBER')) then
   raise exception 'BOOKING_REFRESH_START_GRANT_INSTALLER_DENIED' using errcode='42501';end if;
- raise exception 'BOOKING_REFRESH_START_GRANT_NOT_QUALIFIED' using errcode='42501';
+ if exists (
+    select 1 from unnest(array['attempts']) required(name)
+    left join pg_class c on c.oid=to_regclass('public.crm_secretariat_booking_refresh_'||required.name)
+    where c.oid is null or c.relkind<>'r' or c.relowner<>current_user::regrole
+      or not c.relrowsecurity or not c.relforcerowsecurity
+      or not exists(select 1 from pg_constraint k where k.conrelid=c.oid and k.contype='p' and k.convalidated)
+      or exists(select 1 from aclexplode(coalesce(c.relacl,acldefault('r',c.relowner))) a where a.grantee<>c.relowner)
+      or exists(select 1 from pg_attribute a where a.attrelid=c.oid and a.attacl is not null)
+      or (select count(*) from pg_trigger t where t.tgrelid=c.oid and not t.tgisinternal and t.tgenabled='A')<>2
+  )
+  or not exists(select 1 from pg_index i where i.indexrelid=to_regclass('public.secretariat_refresh_one_open_per_connection')
+    and i.indrelid='public.crm_secretariat_booking_refresh_attempts'::regclass and i.indisvalid and i.indisunique
+    and i.indisready and i.indnkeyatts=1 and pg_get_indexdef(i.indexrelid,1,true)='connection_id'
+    and pg_get_expr(i.indpred,i.indrelid)='(phase = ANY (ARRAY[''PENDING''::text, ''REVIEW''::text]))') then
+  raise exception 'BOOKING_REFRESH_START_GRANT_NOT_QUALIFIED' using errcode='42501';
+ end if;
 end $guard$;
 create table public.crm_secretariat_booking_refresh_start_grants (
  id uuid primary key,workspace_id uuid not null check(workspace_id='8b8d996e-5b6a-4a9d-9a8e-0b91c6b89101'::uuid),

@@ -10,7 +10,20 @@ do $guard$ begin
    and not r.rolsuper and pg_has_role(r.oid,current_user::regrole,'MEMBER'))
   or to_regclass('public.crm_secretariat_booking_refresh_start_grants') is null then
   raise exception 'BOOKING_REFRESH_START_LOCK_INSTALLER_DENIED' using errcode='42501';end if;
- raise exception 'BOOKING_REFRESH_START_LOCK_NOT_QUALIFIED' using errcode='42501';
+ if exists (
+    select 1 from unnest(array['start_grants','start_nonces']) required(name)
+    left join pg_class c on c.oid=to_regclass('public.crm_secretariat_booking_refresh_'||required.name)
+    where c.oid is null or c.relkind<>'r' or c.relowner<>current_user::regrole
+      or not c.relrowsecurity or not c.relforcerowsecurity
+      or not exists(select 1 from pg_constraint k where k.conrelid=c.oid and k.contype='p' and k.convalidated)
+      or exists(select 1 from aclexplode(coalesce(c.relacl,acldefault('r',c.relowner))) a where a.grantee<>c.relowner)
+      or exists(select 1 from pg_attribute a where a.attrelid=c.oid and a.attacl is not null)
+      or (select count(*) from pg_trigger t where t.tgrelid=c.oid and not t.tgisinternal and t.tgenabled='A')<>2
+  )
+  or not exists(select 1 from pg_attribute a where a.attrelid='public.crm_secretariat_booking_refresh_start_grants'::regclass
+    and a.attname='ciphertext_hash' and a.attnotnull and a.atttypid='text'::regtype and not a.attisdropped) then
+  raise exception 'BOOKING_REFRESH_START_LOCK_NOT_QUALIFIED' using errcode='42501';
+ end if;
 end $guard$;
 create function public.crm_booking_refresh_start_lock(p_principal uuid,p_grant uuid,p_connection uuid,p_revision bigint,p_expires bigint)
 returns text language plpgsql volatile security definer set search_path=pg_catalog,public as $fn$

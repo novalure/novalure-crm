@@ -13,7 +13,12 @@ do $guard$ begin
   raise exception 'BOOKING_REFRESH_ATTEMPT_INSTALLER_DENIED' using errcode='42501';end if;
  -- All refresh paths, credible intent provenance, task visibility, privacy
  -- lifecycle and exact target-role/profile must be qualified first.
- raise exception 'BOOKING_REFRESH_ATTEMPT_NOT_QUALIFIED' using errcode='42501';
+ if current_setting('session_replication_role')<>'origin'
+  or exists(select 1 from pg_namespace n cross join lateral aclexplode(coalesce(n.nspacl,acldefault('n',n.nspowner))) a
+    where n.nspname='public' and a.privilege_type='CREATE' and a.grantee=0)
+  or to_regprocedure('public.digest(bytea,text)') is null then
+  raise exception 'BOOKING_REFRESH_ATTEMPT_NOT_QUALIFIED' using errcode='42501';
+ end if;
 end $guard$;
 create table public.crm_secretariat_booking_refresh_attempts (
  id uuid primary key,

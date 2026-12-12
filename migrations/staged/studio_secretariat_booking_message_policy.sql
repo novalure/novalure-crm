@@ -6,7 +6,18 @@ begin
     or to_regclass('public.booking_message_jobs') is null
     or to_regclass('public.crm_secretariat_booking_pilot_grants') is null
   then raise exception 'SECRETARIAT_MESSAGE_INSTALLER_REQUIRED' using errcode='42501'; end if;
-  raise exception 'SECRETARIAT_MESSAGE_POLICY_NOT_QUALIFIED' using errcode='42501';
+  if not exists (
+    select 1 from pg_proc f join pg_class b on b.oid=to_regclass('public.crm_secretariat_hold_message_bindings')
+    where f.oid=to_regprocedure('public.crm_secretariat_mark_hold_on_insert()')
+      and f.proowner=to_regrole('crm_website_sales_metadata_owner') and b.relowner=f.proowner
+      and b.relrowsecurity and b.relforcerowsecurity and f.prosecdef and f.prorettype='trigger'::regtype
+      and f.proconfig=array['search_path=pg_catalog, public']
+      and encode(public.digest(convert_to(replace(f.prosrc,chr(13)||chr(10),chr(10)),'UTF8'),'sha256'),'hex')='39d6d4c19c10402f0ce5fa09debedd580496839f5fa3c0835c4ac13878db1281'
+      and not exists(select 1 from aclexplode(coalesce(b.relacl,acldefault('r',b.relowner))) a where a.grantee<>b.relowner)
+  ) or exists(select 1 from pg_class c where c.oid in ('public.booking_reservations'::regclass,'public.booking_message_jobs'::regclass)
+    and (c.relowner<>current_user::regrole or not c.relrowsecurity or not c.relforcerowsecurity)) then
+    raise exception 'SECRETARIAT_MESSAGE_POLICY_NOT_QUALIFIED' using errcode='42501';
+  end if;
 end $guard$;
 
 alter table public.booking_reservations

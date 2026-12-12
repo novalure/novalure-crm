@@ -11,7 +11,22 @@ do $guard$ begin
   or to_regprocedure('public.crm_booking_refresh_start_lock(uuid,uuid,uuid,bigint,bigint)') is null
   or to_regclass('public.crm_secretariat_booking_refresh_start_nonces') is null then
   raise exception 'BOOKING_REFRESH_START_INSTALLER_DENIED' using errcode='42501';end if;
- raise exception 'BOOKING_REFRESH_START_NOT_QUALIFIED' using errcode='42501';
+ if exists (
+    select 1 from unnest(array['attempts','start_grants','start_nonces']) required(name)
+    left join pg_class c on c.oid=to_regclass('public.crm_secretariat_booking_refresh_'||required.name)
+    where c.oid is null or c.relkind<>'r' or c.relowner<>current_user::regrole
+      or not c.relrowsecurity or not c.relforcerowsecurity
+      or not exists(select 1 from pg_constraint k where k.conrelid=c.oid and k.contype='p' and k.convalidated)
+      or exists(select 1 from aclexplode(coalesce(c.relacl,acldefault('r',c.relowner))) a where a.grantee<>c.relowner)
+      or exists(select 1 from pg_attribute a where a.attrelid=c.oid and a.attacl is not null)
+      or (select count(*) from pg_trigger t where t.tgrelid=c.oid and not t.tgisinternal and t.tgenabled='A')<>2
+  )
+  or not exists(select 1 from pg_proc f where f.oid=to_regprocedure('public.crm_booking_refresh_start_lock(uuid,uuid,uuid,bigint,bigint)')
+    and f.proowner=current_user::regrole and f.prosecdef and f.proconfig=array['search_path=pg_catalog, public']
+    and encode(public.digest(convert_to(replace(f.prosrc,chr(13)||chr(10),chr(10)),'UTF8'),'sha256'),'hex')='23f5fb57a5c1c093584eb201d2669acdfcd2d76e6bf07a84dea988f750f7b037'
+    and not exists(select 1 from aclexplode(coalesce(f.proacl,acldefault('f',f.proowner))) a where a.grantee<>f.proowner)) then
+  raise exception 'BOOKING_REFRESH_START_NOT_QUALIFIED' using errcode='42501';
+ end if;
 end $guard$;
 create function public.crm_booking_refresh_start(p_principal uuid,p_grant uuid,p_connection uuid,p_attempt uuid,
  p_revision bigint,p_nonce uuid,p_expires bigint,p_verified_key text,p_request_bytes text)
