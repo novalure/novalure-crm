@@ -92,7 +92,8 @@ try {
   const sessionId=randomUUID();
   await client.query(`insert into auth_sessions(id,token_hash,auth_identity_id,workspace_user_id,workspace_id,mfa_verified_at,expires_at)
     values($1,$2,$3,$4,$5,clock_timestamp(),clock_timestamp()+interval '10 minutes')`,[sessionId,hex(),owner.identity_id,owner.id,original.workspace_id]);
-  await client.query(`update booking_publications set enabled=true,config=jsonb_set(config,'{title}',to_jsonb('SYNTHETIC test title'::text),true) where id=$1`,[original.publication_id]);
+  await client.query(`update booking_publications set enabled=true,config=jsonb_set(jsonb_set(config,'{title}',
+    to_jsonb('SYNTHETIC test title'::text),true),'{channels}',coalesce(config->'channels','{}'::jsonb)||'{"chat":true}'::jsonb,true) where id=$1`,[original.publication_id]);
   await client.query('set session authorization neondb_owner');
   assert.equal((await client.query("select has_column_privilege('crm_website_sales_service_identity_owner','public.auth_identities','disabled_at','SELECT') allowed")).rows[0].allowed,false,'no disabled_at test lease');
   for(const role of ['crm_website_sales_metadata_owner','crm_website_sales_service_identity_owner']) {
@@ -472,6 +473,105 @@ try {
   await assert.rejects(client.query(await stage('hold_rights')),
     error=>error.code==='42501'&&error.message==='SECRETARIAT_HOLD_RIGHTS_NOT_QUALIFIED');
   await client.query('rollback to savepoint current_hold_installer');
+  await client.query('savepoint dedicated_counter');
+  const channel=randomUUID(),counterNonce=randomUUID();
+  const holdBody=JSON.stringify({idempotencyKey:g.hold_key,recipientEmail:syntheticEmail,recipientName:'',startsAt:iso(g.selected_start)});
+  const holdHash=createHash('sha256').update('{"action":"hold","body":'+holdBody+'}').digest('hex');
+  await client.query(`insert into booking_channel_sessions(id,workspace_id,organizer_id,publication_id,assignment_id,publication_revision,
+    token_hash,ip_hash,origin,channel,language,binding_id,relation,expires_at)
+    values($1,$2,$3,$4,$5,$6,$7,$8,'trusted:chat','chat','en',$9,jsonb_build_object('source','secretariat_pilot','sourceId',$9::text),$10)`,
+    [channel,g.workspace_id,g.organizer_id,g.publication_id,g.appointment_type_id,g.publication_revision,hex(),hex(),grant,end]);
+  await client.query('insert into crm_secretariat_booking_pilot_sessions(grant_id,session_id) values($1,$2)',[grant,channel]);
+  await client.query('insert into crm_secretariat_booking_transport_nonces(grant_id,nonce,decision_hash,request_hash,expires_at) values($1,$2,$3,$4,$5)',
+    [grant,counterNonce,result.decisionHash,holdHash,end]);
+  await client.query('set session authorization neondb_owner');
+  await client.query(await stage('hold_writer_role'));
+  // Apply the booking-session projection from the current base finalize stage
+  // inside this rollback: the retained predecessor predates publication_revision.
+  const finalize=await stage('finalize');
+  const sessionProjection=finalize.split('\n').find(line=>line.startsWith('grant select(')&&line.includes(' on public.booking_channel_sessions to crm_website_sales_metadata_owner;'));
+  assert.ok(sessionProjection);
+  await client.query(sessionProjection);
+  await client.query('grant crm_secretariat_hold_writer to neondb_owner with admin false,inherit false,set true granted by current_user');
+  await client.query('set local role crm_website_sales_metadata_owner');
+  await client.query(await stage('hold_counter_scope'));
+  await client.query(await stage('hold_message_binding'));
+  await client.query(await sql('scope'));
+  await client.query('reset role');
+  await client.query(await sql('gate'));
+  await client.query(await stage('hold_counter_rights'));
+  await client.query('grant create on schema public to crm_secretariat_hold_writer');
+  await client.query('set local role crm_secretariat_hold_writer');
+  await client.query(await stage('hold_counter_write'));
+  await client.query('reset role');
+  await client.query('revoke create on schema public from crm_secretariat_hold_writer');
+  await client.query('revoke crm_secretariat_hold_writer from neondb_owner granted by current_user');
+  await client.query('set local role crm_website_sales_metadata_owner');
+  await client.query(await stage('executor_organizer'));
+  await client.query(await stage('executor_payload'));
+  if(!(await client.query("select to_regclass('public.crm_secretariat_booking_claim_bindings') is not null present")).rows[0].present)
+    await client.query(await stage('claim_binding'));
+  await client.query(await stage('executor_claim_hold'));
+  const effectSignature='public.crm_secretariat_booking_check_effect(uuid,uuid,uuid,text)';
+  if ((await client.query('select to_regprocedure($1) is null missing',[effectSignature])).rows[0].missing)
+    await client.query(await stage('effect_preflight'));
+  await client.query(`create function public.synthetic_hold_checks(uuid,uuid,text,uuid,uuid,timestamptz,text) returns boolean[]
+    language sql volatile security definer set search_path=pg_catalog,public as
+    'select array[public.crm_secretariat_booking_executor_source($2,$3,$1),public.crm_secretariat_booking_executor_organizer($1,$2,$3),
+    public.crm_secretariat_booking_executor_check_payload($1,$2,$3,$4,''hold'',null,$5,$6,$7,null,null)]'`);
+  await client.query('revoke all on function public.synthetic_hold_checks(uuid,uuid,text,uuid,uuid,timestamptz,text) from public');
+  await client.query('grant execute on function public.synthetic_hold_checks(uuid,uuid,text,uuid,uuid,timestamptz,text) to novalure_secretariat_booking_executor');
+  await client.query('grant execute on function public.crm_secretariat_booking_executor_claim_hold(uuid,uuid,text,uuid,uuid,text,text) to novalure_secretariat_booking_executor');
+  await client.query(`create function public.synthetic_counter(uuid,boolean) returns void language sql security definer
+    set search_path=pg_catalog,public as 'select public.crm_secretariat_increment_hold_counter($1,$2)'`);
+  await client.query('revoke all on function public.synthetic_counter(uuid,boolean) from public');
+  await client.query('grant execute on function public.synthetic_counter(uuid,boolean) to novalure_secretariat_booking_executor');
+  await client.query(`create function public.synthetic_hold_operation(uuid,uuid,text,uuid,uuid) returns void language sql security definer
+    set search_path=pg_catalog,public as 'select public.crm_secretariat_insert_hold_operation($1,$2,$3,$4,$5)'`);
+  await client.query('revoke all on function public.synthetic_hold_operation(uuid,uuid,text,uuid,uuid) from public');
+  await client.query('grant execute on function public.synthetic_hold_operation(uuid,uuid,text,uuid,uuid) to novalure_secretariat_booking_executor');
+  await client.query('reset role');await client.query('reset session authorization');
+  await client.query('set session authorization novalure_secretariat_booking_executor');
+  await client.query(`select set_config('app.secretariat_hold_session',$1,true),set_config('app.secretariat_hold_grant',$2,true),
+    set_config('app.secretariat_hold_nonce',$3,true),set_config('app.actor_id',$4,true),set_config('app.tenant_id',$5,true)`,
+    [channel,grant,counterNonce,g.actor_user_id,g.workspace_id]);
+  const opArgs=[channel,g.hold_key,holdBody,randomUUID(),randomUUID()];
+  await client.query('savepoint foreign_project_operation');
+  await client.query("select set_config('app.secretariat_hold_grant',$1,true)",[foreignGrant]);
+  await assert.rejects(client.query('select public.synthetic_hold_operation($1,$2,$3,$4,$5)',opArgs),e=>['42501','P0002'].includes(e.code));
+  await client.query('rollback to savepoint foreign_project_operation');
+  await denied(()=>client.query('select public.synthetic_hold_operation($1,$2,$3,$4,$5)',[channel,g.hold_key,'{}',opArgs[3],opArgs[4]]));
+  assert.deepEqual((await client.query('select public.synthetic_hold_checks($1,$2,$3,$4,$5,$6,$7) checks',
+    [principal,grant,result.decisionHash,channel,g.hold_key,g.selected_start,recipientDigest])).rows[0].checks,[true,true,true],'source, organizer, hold payload');
+  const held=(await client.query('select public.crm_secretariat_booking_executor_claim_hold($1,$2,$3,$4,$5,$6,$7) result',
+    [principal,grant,result.decisionHash,channel,counterNonce,'{"action":"hold","body":'+holdBody+'}',holdBody])).rows[0].result;
+  assert.equal(held.claimed,true);
+  await denied(()=>client.query('select public.synthetic_counter($1,true)',[randomUUID()]));
+  await client.query('reset session authorization');
+  assert.deepEqual((await client.query('select request_count,hold_count from booking_channel_sessions where id=$1',[channel])).rows[0],
+    {request_count:1,hold_count:1});
+  assert.equal((await client.query("select has_column_privilege('crm_website_sales_metadata_owner','booking_channel_sessions','hold_count','UPDATE') allowed")).rows[0].allowed,false);
+  const markerStage=await stage('message_policy');
+  await client.query(markerStage.slice(markerStage.indexOf('end $guard$;')+'end $guard$;'.length));
+  await client.query('set session authorization novalure_app');
+  await client.query("select set_config('app.actor_id',$1,true),set_config('app.tenant_id',$2,true)",[g.organizer_id,g.workspace_id]);
+  const bookingId=randomUUID();
+  const reservation=await client.query(`insert into booking_reservations
+    (id,workspace_id,organizer_id,provider,kind,connection_id,connection_revision,calendar_id,title,starts_at,ends_at,
+     blocked_starts_at,blocked_ends_at,state,expires_at,rules,request_hash,idempotency_key,recipient_email)
+    values($1,$2,$3,'microsoft','teams',$4,$5,$6,$7,$8,$9,$8,$9,'held',$10,$11,$12,$13,$14)
+    returning secretariat_message_policy policy,secretariat_message_grant_id grant_id`,[bookingId,g.workspace_id,g.organizer_id,
+    g.connection_id,g.connection_revision,g.calendar_id,g.event_title,g.selected_start,g.selected_end,end,
+    JSON.stringify({timeZone:g.time_zone}),hex(),held.coreKey,syntheticEmail]);
+  assert.deepEqual(reservation.rows,[{policy:'outlook_only',grant_id:grant}]);
+  // Use the ordinary booking login and its actual ACL before any provider dispatch.
+  await client.query('savepoint provider_preflight');
+  await assert.rejects(client.query('select public.crm_secretariat_booking_check_effect($1,$2,$3,$4)',
+    [channel,bookingId,randomUUID(),recipientDigest]), e=>e.code==='42501' && e.message.includes('crm_secretariat_booking_check_effect'));
+  await client.query('rollback to savepoint provider_preflight');
+  console.log('Pilot decision -> hold -> Outlook-only reservation verified. Booking effect denied (42501); no provider dispatch.');
+  await client.query('reset session authorization');
+  await client.query('rollback to savepoint dedicated_counter');
   const counts=(await client.query(`select
     (select count(*)::int from public.crm_secretariat_booking_owner_decisions where grant_id=$1) decisions,
     (select count(*)::int from public.crm_secretariat_booking_owner_test_consents where grant_id=$1) receipts`,[grant])).rows[0];

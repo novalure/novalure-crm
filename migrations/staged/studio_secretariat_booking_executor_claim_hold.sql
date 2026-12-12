@@ -10,6 +10,9 @@ do $guard$ begin
    or to_regprocedure('public.crm_secretariat_booking_executor_organizer(uuid,uuid,text)') is null
    or to_regprocedure('public.crm_secretariat_booking_executor_check_payload(uuid,uuid,text,uuid,text,uuid,uuid,timestamptz,text,text,date)') is null
    or to_regclass('public.crm_secretariat_hold_message_bindings') is null
+   or to_regprocedure('public.crm_secretariat_increment_hold_counter(uuid,boolean)') is null
+   or to_regprocedure('public.crm_secretariat_read_hold_operation(uuid,uuid)') is null
+   or to_regprocedure('public.crm_secretariat_insert_hold_operation(uuid,uuid,text,uuid,uuid)') is null
    or to_regclass('public.crm_secretariat_booking_claim_bindings') is null then
    raise exception 'SECRETARIAT_HOLD_INSTALLER_REQUIRED' using errcode='42501';end if;
 end $guard$;
@@ -20,7 +23,7 @@ language plpgsql volatile security definer set search_path=pg_catalog,public as 
 declare request jsonb; body jsonb; n public.crm_secretariat_booking_transport_nonces;
  g public.crm_secretariat_booking_pilot_grants; s record; op record; binding record;
  client_key uuid; starts_at timestamptz; recipient_hash text; request_hash text; body_hash text;
- operation_id uuid; core_key uuid; active_count integer; budget integer; changed integer;
+ operation_id uuid; core_key uuid;
 begin
  if session_user<>'novalure_secretariat_booking_executor' or current_setting('session_replication_role')<>'origin'
    or p_principal is null or p_grant is null or p_session is null
@@ -62,13 +65,13 @@ begin
  select * into g from public.crm_secretariat_booking_pilot_grants where id=p_grant and principal_id=p_principal for share;
  if not found then raise exception 'SECRETARIAT_HOLD_DENIED' using errcode='42501';end if;
  select id,workspace_id,organizer_id,publication_id,assignment_id,publication_revision,channel,binding_id,relation,
-   expires_at,revoked_at,ip_hash,request_count,hold_count into s from public.booking_channel_sessions
+   expires_at,revoked_at into s from public.booking_channel_sessions
    where id=p_session and workspace_id=g.workspace_id and organizer_id=g.organizer_id for update;
  if not found or s.publication_id is distinct from g.publication_id or s.assignment_id is distinct from g.appointment_type_id
    or s.publication_revision is distinct from g.publication_revision or s.channel is distinct from 'chat'
    or s.binding_id is distinct from g.id::text or s.relation->>'source' is distinct from 'secretariat_pilot'
    or s.relation->>'sourceId' is distinct from g.id::text or s.revoked_at is not null
-   or s.expires_at<=clock_timestamp() or s.request_count>=200 then
+   or s.expires_at<=clock_timestamp() then
    raise exception 'SECRETARIAT_HOLD_DENIED' using errcode='42501';end if;
  perform 1 from public.booking_publications p
    join public.booking_publication_assignments a on a.publication_id=p.id and a.workspace_id=p.workspace_id
@@ -95,11 +98,8 @@ begin
  perform set_config('app.secretariat_hold_nonce',p_nonce::text,true);
  perform set_config('app.secretariat_hold_session',p_session::text,true);
  perform set_config('app.secretariat_hold_body_hash',body_hash,true);
- update public.booking_channel_sessions set request_count=request_count+1 where id=s.id;
- get diagnostics changed = row_count;
- if changed<>1 then raise exception 'SECRETARIAT_HOLD_DENIED' using errcode='42501';end if;
- select o.id,o.core_key,o.booking_id,o.state,o.request_hash,o.error_code into op from public.booking_channel_operations o
-   where o.session_id=s.id and o.action='hold' and o.client_key=claim_hold.client_key for share;
+ perform public.crm_secretariat_increment_hold_counter(s.id,false);
+ select * into op from public.crm_secretariat_read_hold_operation(s.id,client_key);
  if found then
    if op.request_hash is distinct from body_hash then raise exception 'SECRETARIAT_HOLD_CONFLICT' using errcode='23505';end if;
    select cb.* into binding from public.crm_secretariat_booking_claim_bindings cb where cb.grant_id=p_grant and cb.operation_id=op.id limit 1 for share;
@@ -114,25 +114,8 @@ begin
      raise exception 'SECRETARIAT_HOLD_DENIED' using errcode='42501';end if;
    return jsonb_build_object('claimed',false,'operationId',op.id,'coreKey',op.core_key,'bookingId',op.booking_id,'state',op.state,'errorCode',op.error_code);
  end if;
- select count(*) into active_count from public.booking_channel_operations o left join public.booking_reservations b on b.id=o.booking_id
-   where o.session_id=s.id and o.action='hold' and (o.state in('attempting','unknown')
-     or b.state in('processing','uncertain') or (b.state='held' and b.expires_at>clock_timestamp()));
- if active_count>=2 or s.hold_count>=6 then raise exception 'SECRETARIAT_HOLD_LIMIT' using errcode='42501';end if;
- -- The future policy must derive the budget key from this locked session,
- -- not from a freely asserted host value.
- insert into public.booking_channel_rate_buckets(publication_id,ip_hash,kind,window_started_at,attempts)
- values(s.publication_id,s.ip_hash,'hold',clock_timestamp(),1)
- on conflict(publication_id,ip_hash,kind) do update set
-   attempts=case when booking_channel_rate_buckets.window_started_at<clock_timestamp()-interval '1 hour' then 1 else booking_channel_rate_buckets.attempts+1 end,
-   window_started_at=case when booking_channel_rate_buckets.window_started_at<clock_timestamp()-interval '1 hour' then clock_timestamp() else booking_channel_rate_buckets.window_started_at end
- returning attempts into budget;
- if budget>20 then raise exception 'SECRETARIAT_HOLD_LIMIT' using errcode='42501';end if;
- update public.booking_channel_sessions set hold_count=hold_count+1 where id=s.id;
- get diagnostics changed = row_count;
- if changed<>1 then raise exception 'SECRETARIAT_HOLD_DENIED' using errcode='42501';end if;
  operation_id:=gen_random_uuid(); core_key:=gen_random_uuid();
- insert into public.booking_channel_operations(id,workspace_id,organizer_id,session_id,action,client_key,core_key,request_hash,booking_id,state,consent_at)
- values(operation_id,s.workspace_id,s.organizer_id,s.id,'hold',client_key,core_key,body_hash,null,'attempting',null);
+ perform public.crm_secretariat_insert_hold_operation(s.id,client_key,p_body_bytes,operation_id,core_key);
  insert into public.crm_secretariat_booking_claim_bindings(grant_id,nonce,session_id,operation_id,action,client_key,request_hash,body_hash)
  values(p_grant,p_nonce,s.id,operation_id,'hold',client_key,request_hash,body_hash);
  insert into public.crm_secretariat_hold_message_bindings(core_key,grant_id,workspace_id,organizer_id,connection_id,
