@@ -32,18 +32,30 @@ begin
       raise exception 'SECRETARIAT_HOLD_POLICY_PROFILE_DENIED' using errcode='42501';end if;
  end loop;
  for p in select * from (values
-   ('booking_channel_sessions','secretariat_pilot_read','85721c919b5747d88690ef577876f1f99ce999b07d0572a079ac78856f454da4'),
-   ('booking_channel_sessions','secretariat_pilot_lock','85721c919b5747d88690ef577876f1f99ce999b07d0572a079ac78856f454da4'),
-   ('booking_channel_sessions','secretariat_executor_read','aac582f4215efce16970444bafd29e62caddd3e317f70ed7f40510f4511a3e16'),
-   ('booking_channel_sessions','secretariat_executor_lock','aac582f4215efce16970444bafd29e62caddd3e317f70ed7f40510f4511a3e16'),
-   ('booking_channel_operations','secretariat_pilot_read','1636cc43ab62a1637c4117310050db7724f55b6fa86f0d625a74038c5997c6ef'),
-   ('booking_channel_operations','secretariat_pilot_lock','1636cc43ab62a1637c4117310050db7724f55b6fa86f0d625a74038c5997c6ef'),
-   ('booking_channel_operations','secretariat_executor_read','11b1947587091609f3d95278d98bac5502d9e640a8e9cbe9ac3d69253a8649e5'),
-   ('booking_channel_operations','secretariat_executor_lock','11b1947587091609f3d95278d98bac5502d9e640a8e9cbe9ac3d69253a8649e5'),
-   ('booking_reservations','secretariat_pilot_read','921e9aa7e2d34a4fea3d393a39c9ab69f16f2fdae0c130a21aca01d21799a15e'),
-   ('booking_reservations','secretariat_pilot_lock','921e9aa7e2d34a4fea3d393a39c9ab69f16f2fdae0c130a21aca01d21799a15e'),
-   ('booking_reservations','secretariat_executor_read','fc1386467b68a4bd20c1ca7b47572cae6de7d8f712ff976a4e3d57710f18baf9'),
-   ('booking_reservations','secretariat_executor_lock','fc1386467b68a4bd20c1ca7b47572cae6de7d8f712ff976a4e3d57710f18baf9')) v(tbl,nm,digest) loop
+   ('booking_channel_sessions','secretariat_pilot_read',
+    '85721c919b5747d88690ef577876f1f99ce999b07d0572a079ac78856f454da4'),
+   ('booking_channel_sessions','secretariat_pilot_lock',
+    '85721c919b5747d88690ef577876f1f99ce999b07d0572a079ac78856f454da4'),
+   ('booking_channel_sessions','secretariat_executor_read',
+    'aac582f4215efce16970444bafd29e62caddd3e317f70ed7f40510f4511a3e16'),
+   ('booking_channel_sessions','secretariat_executor_lock',
+    'aac582f4215efce16970444bafd29e62caddd3e317f70ed7f40510f4511a3e16'),
+   ('booking_channel_operations','secretariat_pilot_read',
+    '1636cc43ab62a1637c4117310050db7724f55b6fa86f0d625a74038c5997c6ef'),
+   ('booking_channel_operations','secretariat_pilot_lock',
+    '1636cc43ab62a1637c4117310050db7724f55b6fa86f0d625a74038c5997c6ef'),
+   ('booking_channel_operations','secretariat_executor_read',
+    '11b1947587091609f3d95278d98bac5502d9e640a8e9cbe9ac3d69253a8649e5'),
+   ('booking_channel_operations','secretariat_executor_lock',
+    '11b1947587091609f3d95278d98bac5502d9e640a8e9cbe9ac3d69253a8649e5'),
+   ('booking_reservations','secretariat_pilot_read',
+    '921e9aa7e2d34a4fea3d393a39c9ab69f16f2fdae0c130a21aca01d21799a15e'),
+   ('booking_reservations','secretariat_pilot_lock',
+    '921e9aa7e2d34a4fea3d393a39c9ab69f16f2fdae0c130a21aca01d21799a15e'),
+   ('booking_reservations','secretariat_executor_read',
+    'fc1386467b68a4bd20c1ca7b47572cae6de7d8f712ff976a4e3d57710f18baf9'),
+   ('booking_reservations','secretariat_executor_lock',
+    'fc1386467b68a4bd20c1ca7b47572cae6de7d8f712ff976a4e3d57710f18baf9')) v(tbl,nm,digest) loop
    if not exists(select 1 from pg_policy x where x.polrelid=to_regclass('public.'||p.tbl) and x.polname=p.nm
      and encode(public.digest(convert_to(btrim(regexp_replace(pg_get_expr(x.polqual,x.polrelid),'[[:space:]]+',' ','g')),'UTF8'),'sha256'),'hex')=p.digest)
    then raise exception 'SECRETARIAT_HOLD_POLICY_PROFILE_DENIED' using errcode='42501';end if;

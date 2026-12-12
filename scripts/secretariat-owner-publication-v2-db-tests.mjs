@@ -247,7 +247,11 @@ try {
   await client.query('grant execute on function public.synthetic_v2_record_owner_decision(uuid,text,uuid,uuid,uuid,timestamptz) to crm_website_sales_service_identity_owner');
   await client.query('reset role');await client.query('set local role crm_website_sales_service_identity_owner');
   const identity=await stage('owner_decision_identity');
-  let identityTest=makeTestFunction(identity,'crm_secretariat_booking_decide','synthetic_v2_owner_decide');
+  let identityTest=makeTestFunction(
+    identity,
+    'crm_secretariat_booking_decide',
+    'synthetic_v2_owner_decide'
+  );
   identityTest=identityTest.replaceAll('crm_secretariat_booking_record_owner_decision','synthetic_v2_record_owner_decision');
   await client.query(identityTest);
   await client.query('revoke all on function public.synthetic_v2_owner_decide(uuid,uuid,text) from public');
