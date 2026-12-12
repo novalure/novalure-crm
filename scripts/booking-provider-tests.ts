@@ -193,6 +193,22 @@ test("pilot checks the actual snapshotted token against the provider account wit
   });}finally{if(original===undefined)delete process.env.BOOKING_MESSAGES_ENABLED;else process.env.BOOKING_MESSAGES_ENABLED=original;}
 });
 
+test("pilot expiry during the account lookup blocks the invitation transport",async()=>{
+  const microsoft=access("microsoft"),email="synthetic@example.invalid";
+  const original=process.env.BOOKING_MESSAGES_ENABLED;process.env.BOOKING_MESSAGES_ENABLED="1";
+  let valid=true,writes=0,checks=0;
+  try {await transport(()=>{writes++;return response({});},async()=>{
+    const provider=createBookingProviderWithAccess(scope,microsoft,{requireSecretariatInvitation:true,
+      withInvitationWrite:async(_effect,send)=>send(async()=>{
+        checks++;
+        if(!valid)throw new BookingProviderError("expired_authority","rejected");
+      })});
+    await assert.rejects(provider.create({...write,kind:"teams",invitation:{email,name:""}}),/expired_authority/);
+    assert.deepEqual([checks,writes],[1,0]);
+  },microsoft,async()=>{valid=false;return response({id:microsoft.accountId,mail:email});});}
+  finally{if(original===undefined)delete process.env.BOOKING_MESSAGES_ENABLED;else process.env.BOOKING_MESSAGES_ENABLED=original;}
+});
+
 test("pilot never writes on account mismatch, invalid identity or failed profile read", async () => {
   const email=["SYNTHETIC",["EXAMPLE","INVALID"].join(".")].join("@").toLowerCase();
   const original=process.env.BOOKING_MESSAGES_ENABLED;process.env.BOOKING_MESSAGES_ENABLED="1";

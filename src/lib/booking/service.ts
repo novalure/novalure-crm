@@ -93,7 +93,7 @@ async function adapter(session:AppSession,provider:BookingProviderName,options:B
           await authorizeSecretariatInvitationEffect(tx,pilotSessionId,effect);
         }
       } catch(error) { throw new BookingProviderError(error instanceof BookingError?error.code:"booking_invitation_unavailable","rejected"); }
-      return write();
+      return pilotSessionId===undefined ? write() : write(()=>authorizeSecretariatInvitationEffect(tx,pilotSessionId,effect));
     },options);},
     ...(options.authorize?{beforeWrite:()=>withBookingTransaction(session,async(tx,fresh)=>{await bookingResourceLock(tx,fresh);await options.authorize!(tx,fresh);},options)}:{})};
   return confirmedAccess ? createBookingProviderWithAccess(scope(session),confirmedAccess,providerOptions) : createBookingProvider(scope(session),provider,providerOptions);
@@ -297,6 +297,7 @@ export async function confirmBooking(session:AppSession,id:string,options:Bookin
     if(pilot===undefined)await expireBookingHolds(tx,fresh,clock(options));
     return readBooking(tx,fresh,id);
   },options);
+  if(pre.secretariatMessagePolicy==="outlook_only" && pilot===undefined)throw new BookingError("SECRETARIAT_CONFIRMATION_REQUIRED",403);
   if(pilot!==undefined && (pre.secretariatMessagePolicy!=="outlook_only" || pre.provider!=="microsoft" ||
     pre.kind!=="teams" || !pre.recipientEmail))throw new BookingError("SECRETARIAT_MESSAGE_BINDING_REQUIRED",403);
   if(pre.state!=="held")return pre;
@@ -341,7 +342,7 @@ export async function getBookingStatus(session:AppSession,id:string,options:Book
   },options);
   // Do not turn a single marker match, 404, or cancellation into an outcome
   // until v2, recipient and actual organizer identity are transaction-bound.
-  if(isSecretariatPilot)return row;
+  if(isSecretariatPilot || row.secretariatMessagePolicy==="outlook_only")return row;
   if(!["confirmed","uncertain","processing","conflict"].includes(row.state)||!row.operationId)return row;
   const c=await connection(session,row.provider,options);matchingConnection(row,c);const provider=await adapter(session,row.provider,options);
   let event:ProviderEvent|null;try{event=await provider.lookup({operationId:row.operationId,bookingId:row.id,eventId:row.providerEventId??undefined});}catch{return row;}
@@ -371,6 +372,7 @@ async function mutate(session:AppSession,id:string,input:{startsAt?:string;idemp
   const requestHash=crmPayloadDigest({bookingId:id,kind,...input});
   const snapshot=await withBookingTransaction(session,async(tx,fresh)=>{
     const row=await readBooking(tx,fresh,id);
+    if(row.secretariatMessagePolicy==="outlook_only")throw new BookingError("SECRETARIAT_LIFECYCLE_AUTHORIZATION_REQUIRED",403);
     if(input.expectedMessageVersion!==undefined&&row.messageVersion!==input.expectedMessageVersion)throw new BookingError("BOOKING_ACTION_STALE",409);
     const replay=await tx.queryOne<{requestHash:string}>(`select request_hash as "requestHash" from booking_operations where workspace_id=$1::uuid and organizer_id=$2::uuid and idempotency_key=$3::uuid`,[fresh.workspaceId,fresh.userId,input.idempotencyKey]);
     if(replay&&replay.requestHash!==requestHash)throw new BookingError("IDEMPOTENCY_CONFLICT",409);
@@ -388,6 +390,7 @@ async function mutate(session:AppSession,id:string,input:{startsAt?:string;idemp
   const external=evaluation?.external??[];
   const claimed=await withBookingTransaction(session,async(tx,fresh)=>{
     await bookingResourceLock(tx,fresh);await options.authorize?.(tx,fresh);await expireBookingHolds(tx,fresh,clock(options));const row=await readBooking(tx,fresh,id);
+    if(row.secretariatMessagePolicy==="outlook_only")throw new BookingError("SECRETARIAT_LIFECYCLE_AUTHORIZATION_REQUIRED",403);
     if(input.expectedMessageVersion!==undefined&&row.messageVersion!==input.expectedMessageVersion)throw new BookingError("BOOKING_ACTION_STALE",409);
     const replay=await tx.queryOne<{requestHash:string}>(`select request_hash as "requestHash" from booking_operations where workspace_id=$1::uuid and organizer_id=$2::uuid and idempotency_key=$3::uuid`,[fresh.workspaceId,fresh.userId,input.idempotencyKey]);
     if(replay){if(replay.requestHash!==requestHash)throw new BookingError("IDEMPOTENCY_CONFLICT",409);return {row,claimed:false};}

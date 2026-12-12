@@ -722,6 +722,8 @@ try {
     const options={now:()=>Date.parse(start)+10000,secretariatPilotSessionId:channel,
       secretariatRefreshAuthorization:{start:refreshRequest},secretariatDispatchAuthorization:{}};
     const {confirmBooking}=require('../src/lib/booking/service.ts');
+    await assert.rejects(confirmBooking(ownerSession,bookingId,{now:options.now}),{code:'SECRETARIAT_CONFIRMATION_REQUIRED'});
+    assert.deepEqual([rotations,writes],[0,0]);
     for(let i=0;i<2;i++){const record=await confirmBooking(ownerSession,bookingId,options);assert.equal(record.state,'confirmed',(await tx.queryOne('select error_code from booking_operations where id=$1',[record.operationId]))?.error_code);assert.equal(record.providerEventId,'fixture-event');}
     assert.deepEqual([rotations,writes],[1,1]);
     assert.equal((await tx.queryOne('select count(*)::int n from booking_message_jobs where booking_id=$1',[bookingId])).n,0);

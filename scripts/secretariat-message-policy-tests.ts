@@ -5,7 +5,7 @@ import type { TenantTransaction } from "../src/lib/db/tenant-client";
 import type { BookingRecord } from "../src/lib/booking/types";
 import { crmMessageAllowedForBooking, syncBookingMessages } from "../src/lib/booking/messages";
 import { defaultBookingCommunication } from "../src/lib/booking/templates";
-import { bookingColumns, bookingMessagePolicyReadEnabled, readBooking } from "../src/lib/booking/repository";
+import { bookingColumnsWithMessagePolicy, readBooking } from "../src/lib/booking/repository";
 
 const id=(n:number)=>`00000000-0000-4000-8000-${String(n).padStart(12,"0")}`;
 const session={workspaceId:id(1),userId:id(2),workspaceName:"Synthetic",name:"Synthetic"} as AppSession;
@@ -29,18 +29,12 @@ test("ordinary and old-schema bookings retain their existing message policy",()=
   assert.throws(()=>crmMessageAllowedForBooking({secretariatMessagePolicy:"unknown"} as never),/SECRETARIAT_MESSAGE_POLICY_INVALID/);
 });
 
-test("the marker read is off by default and the old booking projection remains unchanged",async()=>{
-  assert.equal(bookingMessagePolicyReadEnabled({}),false);
-  assert.equal(bookingMessagePolicyReadEnabled({SECRETARIAT_BOOKING_MESSAGE_POLICY_ENABLED:"0"}),false);
-  assert.equal(bookingMessagePolicyReadEnabled({SECRETARIAT_BOOKING_MESSAGE_POLICY_ENABLED:"1"}),true);
-  const saved=process.env.SECRETARIAT_BOOKING_MESSAGE_POLICY_ENABLED;
-  try {
-    delete process.env.SECRETARIAT_BOOKING_MESSAGE_POLICY_ENABLED;
-    let sql="";const tx={queryOne:async(statement:string)=>{sql=statement;return booking;}} as unknown as TenantTransaction;
-    await readBooking(tx,session,booking.id);
-    assert.ok(sql.startsWith(`select ${bookingColumns} from booking_reservations`));
-    assert.equal(sql.includes("to_jsonb(booking_reservations)"),false);
-  } finally {if(saved===undefined)delete process.env.SECRETARIAT_BOOKING_MESSAGE_POLICY_ENABLED;else process.env.SECRETARIAT_BOOKING_MESSAGE_POLICY_ENABLED=saved;}
+test("reservation reads always include the stored policy with an old-schema fallback",async()=>{
+  let sql="";
+  const tx={queryOne:async(statement:string)=>{sql=statement;return booking;}} as unknown as TenantTransaction;
+  await readBooking(tx,session,booking.id);
+  assert.ok(sql.startsWith(`select ${bookingColumnsWithMessagePolicy} from booking_reservations`));
+  assert.ok(sql.includes("coalesce(to_jsonb(booking_reservations)->>'secretariat_message_policy','ordinary')"));
 });
 
 test("a restricted booking never queues CRM messages across confirm, reschedule or cancellation",async()=>{

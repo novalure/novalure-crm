@@ -22,7 +22,7 @@ export type BookingProviderOptions = TenantTransactionOptions & {
   /** Reserved server-side pilot: permit only a guarded Microsoft invitation create. */
   requireSecretariatInvitation?: boolean;
   /** Server-only: keep the booking lock and current recipient/message authority through the actual Graph write. */
-  withInvitationWrite?:(effect:BookingInvitationEffect,write:()=>Promise<Response>)=>Promise<Response>;
+  withInvitationWrite?:(effect:BookingInvitationEffect,write:(recheck?:()=>Promise<void>)=>Promise<Response>)=>Promise<Response>;
 };
 
 /** A write may have reached the provider. Call lookup; never repeat a create blindly. */
@@ -121,7 +121,7 @@ async function request(scope: TenantScope, access: CalendarAccess, url: URL, met
     }, ...(body === undefined ? {} : { body: serialized??JSON.stringify(body) }), signal: AbortSignal.timeout(12_000), redirect: "error", cache: "no-store" });
     if(invitation&&options.requireSecretariatInvitation){
       let open=true,used=false,transportStarted=false,transmitted:Response|undefined;
-      const guardedTransmit=()=>{
+      const guardedTransmit=(recheck?:()=>Promise<void>)=>{
         if(!open||used)throw new BookingProviderError("secretariat_write_window_closed","rejected");
         used=true;
         const pending=(async()=>{
@@ -130,6 +130,8 @@ async function request(scope: TenantScope, access: CalendarAccess, url: URL, met
           // executor/provider fence and organizer identity remain unqualified.
           try{await assertSecretariatMicrosoftTokenAccount(access.accessToken,access.accountId);}
           catch{throw new BookingProviderError("secretariat_account_unverified","rejected");}
+          if(!open)throw new BookingProviderError("secretariat_write_window_closed","rejected");
+          if(recheck)await recheck();
           if(!open)throw new BookingProviderError("secretariat_write_window_closed","rejected");
           transportStarted=true;transmitted=await transmit();return transmitted;
         })();

@@ -8,10 +8,6 @@ export const bookingColumns = `id,workspace_id as "workspaceId",organizer_id as 
 // Whole-row JSON permits a safe old-schema read: the staged column is absent
 // until reviewed and installed, and a missing key means ordinary behavior.
 export const bookingColumnsWithMessagePolicy = `${bookingColumns},coalesce(to_jsonb(booking_reservations)->>'secretariat_message_policy','ordinary') as "secretariatMessagePolicy"`;
-/** Off by default. Never enable until the staged binding, DB guard, role and rollback checks are qualified. */
-export function bookingMessagePolicyReadEnabled(env: Record<string, string | undefined> = process.env) {
-  return env.SECRETARIAT_BOOKING_MESSAGE_POLICY_ENABLED === "1";
-}
 export function withBookingTransaction<T>(session:AppSession, callback:(tx:TenantTransaction,fresh:AppSession)=>Promise<T>,options:TenantTransactionOptions={}) {
   if(currentTenantTransaction())throw new BookingError("BOOKING_TRANSACTION_BOUNDARY_REQUIRED",409);
   return withCrmRead(session,async(tx,fresh)=>{
@@ -29,7 +25,7 @@ export async function expireBookingHolds(tx:TenantTransaction,session:AppSession
   await tx.execute(`update booking_reservations set state='expired',revision=revision+1,updated_at=now() where workspace_id=$1::uuid and organizer_id=$2::uuid and state='held' and expires_at<=to_timestamp($3::double precision/1000)`,[session.workspaceId,session.userId,now]);
 }
 export async function readBooking(tx:TenantTransaction,session:AppSession,id:string) {
-  const columns=bookingMessagePolicyReadEnabled()?bookingColumnsWithMessagePolicy:bookingColumns;
+  const columns=bookingColumnsWithMessagePolicy;
   const row=await tx.queryOne<BookingRecord>(`select ${columns} from booking_reservations where id=$1::uuid and workspace_id=$2::uuid and organizer_id=$3::uuid`,[id,session.workspaceId,session.userId]);
   if(!row)throw new BookingError("BOOKING_NOT_FOUND",404); return row;
 }
