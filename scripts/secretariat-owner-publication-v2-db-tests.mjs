@@ -521,9 +521,6 @@ try {
   if(!(await client.query("select to_regclass('public.crm_secretariat_booking_claim_bindings') is not null present")).rows[0].present)
     await client.query(await stage('claim_binding'));
   await client.query(await stage('executor_claim_hold'));
-  const effectSignature='public.crm_secretariat_booking_check_effect(uuid,uuid,uuid,text)';
-  if ((await client.query('select to_regprocedure($1) is null missing',[effectSignature])).rows[0].missing)
-    await client.query(await stage('effect_preflight'));
   await client.query(`create function public.synthetic_hold_checks(uuid,uuid,text,uuid,uuid,timestamptz,text) returns boolean[]
     language sql volatile security definer set search_path=pg_catalog,public as
     'select array[public.crm_secretariat_booking_executor_source($2,$3,$1),public.crm_secretariat_booking_executor_organizer($1,$2,$3),
@@ -591,6 +588,11 @@ try {
   await client.query('set local role crm_website_sales_metadata_owner');
   await client.query(await stage('executor_claim_confirm'));
   await client.query(await stage('confirmed_binding'));
+  const effectSignature='public.crm_secretariat_booking_check_effect(uuid,uuid,uuid,text)';
+  if (!(await client.query('select to_regprocedure($1) is null missing',[effectSignature])).rows[0].missing)
+    await client.query('alter function '+effectSignature+' rename to synthetic_previous_effect_check');
+  await client.query(await stage('effect_preflight'));
+
   await client.query('grant execute on function public.crm_secretariat_booking_executor_claim_confirm(uuid,uuid,text,uuid,uuid,uuid,text,text,text) to novalure_secretariat_booking_executor');
   await client.query('reset role');await client.query('reset session authorization');
   const confirmBody='{"bookingId":"'+bookingId+'","consent":true,"summary":'+summaryBytes+'}';
@@ -662,11 +664,13 @@ try {
     globalThis.fetch=network;
     for(const [key,value] of Object.entries(prior)){if(value===undefined)delete process.env[key];else process.env[key]=value;}
   }
-  await client.query('savepoint provider_preflight');
-  await assert.rejects(client.query('select public.crm_secretariat_booking_check_effect($1,$2,$3,$4)',
-    [channel,bookingId,randomUUID(),recipientDigest]), e=>e.code==='42501' && e.message.includes('crm_secretariat_booking_check_effect'));
-  await client.query('rollback to savepoint provider_preflight');
-  console.log('Signed confirmation bound to Outlook-only reservation; exactly one simulated Microsoft POST. Production effect preflight denied (42501).');
+  assert.equal((await client.query('select public.crm_secretariat_booking_check_effect($1,$2,$3,$4) permitted',
+    [channel,bookingId,operation,recipientDigest])).rows[0].permitted,false);
+  console.log('The real booking login executed the final effect check; the cross-context provider fence remains closed.');
+  await client.query('reset session authorization');
+  await client.query('set session authorization neondb_owner');
+  const dependency=(await client.query("select to_regprocedure('public.crm_booking_refresh_open_gate(uuid,uuid,uuid,bigint)') is not null installed")).rows[0];
+  console.log('Private refresh gate installed in isolated predecessor:',dependency.installed);
   await client.query('reset session authorization');
   await client.query('rollback to savepoint dedicated_counter');
   const counts=(await client.query(`select

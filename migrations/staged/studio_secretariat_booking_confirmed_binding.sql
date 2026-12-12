@@ -60,3 +60,12 @@ begin
 end $claim$;
 revoke all on function public.crm_secretariat_claim_invitation(uuid,uuid,uuid,text) from public,novalure_tenant_app;
 grant execute on function public.crm_secretariat_claim_invitation(uuid,uuid,uuid,text) to novalure_app;
+
+-- Boolean bridge only. The refresh owner has no direct reservation or grant access.
+create function public.crm_secretariat_confirmed_calendar(p_session uuid,p_booking uuid,p_digest text,p_workspace uuid,p_actor uuid,p_connection uuid,p_revision bigint)
+returns boolean language sql volatile security definer set search_path=pg_catalog,public as $bound$
+ select public.crm_secretariat_confirmed_booking(p_session,p_booking,p_digest) and exists(
+   select 1 from public.booking_reservations r where r.id=p_booking and r.workspace_id=p_workspace and r.organizer_id=p_actor
+     and r.connection_id=p_connection and r.connection_revision=p_revision and r.provider='microsoft' and r.kind='teams' and r.state='held')
+$bound$;
+revoke all on function public.crm_secretariat_confirmed_calendar(uuid,uuid,text,uuid,uuid,uuid,bigint) from public,novalure_app,novalure_tenant_app;

@@ -16,13 +16,14 @@ test("pilot entry points fail before DB, credential resolution or provider effec
     const calls=[
       ()=>getBookingAvailability(session,{provider:"microsoft",kind:"teams",date:"2026-12-11"},options),
       ()=>createBookingHold(session,{provider:"microsoft",kind:"teams",startsAt:"2026-12-11T12:00:00.000Z",title:"Synthetic",idempotencyKey:id},options),
-      ()=>confirmBooking(session,id,options),
+
       ()=>rescheduleBooking(session,id,{startsAt:"2026-12-11T12:00:00.000Z",idempotencyKey:id},options),
       ()=>cancelBooking(session,id,{idempotencyKey:id},options),
       ()=>saveBookingRules(session,{rules:{}},options),
       ()=>listBookingRecords(session,options),
       ()=>captureBookingRequest(session,{provider:"microsoft",kind:"teams",requestedStartsAt:"2026-12-11T12:00:00.000Z",title:"Synthetic",idempotencyKey:id},options),
     ];
+    await assert.rejects(confirmBooking(session,id,options),error=>error instanceof BookingError&&error.code==="SECRETARIAT_BOOKING_ADAPTER_FORBIDDEN");
     for(const call of calls)await assert.rejects(call(),error=>error instanceof BookingError&&error.code==="SECRETARIAT_REFRESH_GUARD_UNAVAILABLE");
     assert.deepEqual({database,resolution,provider,network},{database:0,resolution:0,provider:0,network:0});
   }finally{globalThis.fetch=original;}

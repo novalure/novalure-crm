@@ -23,9 +23,11 @@ begin
    join public.booking_channel_sessions s on s.id=b.session_id
    join public.booking_channel_operations held on held.session_id=s.id and held.action='hold'
      and held.client_key=a.hold_key and held.booking_id=p_booking and held.state='succeeded'
+   join public.crm_secretariat_booking_claim_bindings bound on bound.grant_id=a.id and bound.session_id=s.id and bound.action='confirm' and bound.client_key=p_booking
+   join public.crm_secretariat_invitation_attempts attempt on attempt.grant_id=a.id and attempt.operation_id=p_operation and attempt.booking_id=p_booking and attempt.session_id=s.id
    join public.booking_channel_operations confirmation on confirmation.session_id=s.id and confirmation.action='confirm'
      and confirmation.client_key=p_booking and confirmation.booking_id=p_booking and confirmation.state='attempting'
-     and confirmation.consent_at is not null
+     and confirmation.id=bound.operation_id and confirmation.consent_at is not null
    join public.booking_reservations r on r.id=p_booking and r.workspace_id=s.workspace_id and r.organizer_id=s.organizer_id
    join public.contacts target on target.id=a.target_contact_id and target.workspace_id=a.workspace_id
    where s.id=p_session and s.binding_id=a.id::text and s.relation->>'source'='secretariat_pilot'
@@ -44,10 +46,8 @@ begin
    for share of a,d,b,s,held,confirmation,r,target;
  if not found then return false;end if;
  if g.not_before>clock_timestamp() or g.expires_at<=clock_timestamp() or g.session_deadline<=clock_timestamp() then return false;end if;
- -- These references do not establish OIDC, a verified request signature,
+ -- The durable attempt and confirmed binding alone do not establish
  -- decision consent, nonce consumption in this transaction or provider fence.
- -- `recipient_name` and `consent_at` SELECT are not included in the existing
- -- staged ACL; they must not be silently granted to make this draft pass.
  return false;
 exception when insufficient_privilege then return false;
 end $fn$;
@@ -57,3 +57,6 @@ do $acl$ begin
    execute 'revoke all on function public.crm_secretariat_booking_check_effect(uuid,uuid,uuid,text) from novalure_secretariat_booking_executor';
  end if;
 end $acl$;
+
+-- The service may perform the final check. The pending cross-context fence still fails closed.
+grant execute on function public.crm_secretariat_booking_check_effect(uuid,uuid,uuid,text) to novalure_app;

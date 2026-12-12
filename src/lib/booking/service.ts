@@ -3,10 +3,10 @@ import { randomUUID } from "node:crypto";
 import type { AppSession } from "@/lib/auth/session";
 import { assertCrmUuid, crmPayloadDigest, type TenantTransactionOptions, type TenantTransaction } from "@/lib/crm-command";
 import type { TenantScope } from "@/lib/db/tenant-client";
-import { getBookingCalendarAccess } from "./connections";
+import { getBookingCalendarAccess, getConfirmedBookingAccess } from "./connections";
 import { assertBookingRuntime, bookingRuntimeMode } from "./runtime";
 import { assertBookingActivation } from "./activation";
-import { BookingProviderError, createBookingProvider } from "./providers";
+import { BookingProviderError, createBookingProvider, createBookingProviderWithAccess, type BookingProviderOptions } from "./providers";
 import { BookingError, type BookingKind, type BookingProvider, type BookingProviderFactory, type BookingProviderName, type BookingRecord, type BookingRules, type ProviderEvent, type ProviderWrite } from "./types";
 import { bookingWindow, enumerateSlots, isSlotAllowed, localParts, overlaps, validateBookingRules, validInstant } from "./rules";
 import { bookingAudit, bookingColumns, bookingResourceLock, expireBookingHolds, internalBusy, readBooking, readRules, readTravelBookings, withBookingTransaction } from "./repository";
@@ -51,7 +51,7 @@ async function connection(session:AppSession,provider:BookingProviderName,option
   if(options.connectionResolver)return options.connectionResolver(scope(session),provider);
   return getBookingCalendarAccess(scope(session),provider);
 }
-async function adapter(session:AppSession,provider:BookingProviderName,options:BookingServiceOptions) {
+async function adapter(session:AppSession,provider:BookingProviderName,options:BookingServiceOptions,confirmedAccess?:Awaited<ReturnType<typeof getConfirmedBookingAccess>>) {
   assertRuntime(options);
   const pilotSessionId=options.secretariatPilotSessionId;
   if(pilotSessionId!==undefined){
@@ -59,7 +59,7 @@ async function adapter(session:AppSession,provider:BookingProviderName,options:B
     if(provider!=="microsoft"||options.providerFactory)throw new BookingError("SECRETARIAT_BOOKING_ADAPTER_FORBIDDEN",403);
   }
   if(options.providerFactory)return options.providerFactory(scope(session),provider);
-  return createBookingProvider(scope(session),provider,{pool:options.pool,statementTimeoutMs:options.statementTimeoutMs,
+  const providerOptions:BookingProviderOptions={pool:options.pool,statementTimeoutMs:options.statementTimeoutMs,
     ...(pilotSessionId!==undefined?{requireSecretariatInvitation:true}:{}),
     withInvitationWrite:async(effect,write)=>{
       if(pilotSessionId!==undefined)await withBookingTransaction(session,async(tx,fresh)=>{
@@ -88,7 +88,8 @@ async function adapter(session:AppSession,provider:BookingProviderName,options:B
       } catch(error) { throw new BookingProviderError(error instanceof BookingError?error.code:"booking_invitation_unavailable","rejected"); }
       return write();
     },options);},
-    ...(options.authorize?{beforeWrite:()=>withBookingTransaction(session,async(tx,fresh)=>{await bookingResourceLock(tx,fresh);await options.authorize!(tx,fresh);},options)}:{})});
+    ...(options.authorize?{beforeWrite:()=>withBookingTransaction(session,async(tx,fresh)=>{await bookingResourceLock(tx,fresh);await options.authorize!(tx,fresh);},options)}:{})};
+  return confirmedAccess ? createBookingProviderWithAccess(scope(session),confirmedAccess,providerOptions) : createBookingProvider(scope(session),provider,providerOptions);
 }
 async function verifyConnection(tx:TenantTransaction,session:AppSession,c:{connectionId:string;calendarId:string;revision:number}) {
   const current=await tx.queryOne<{ok:boolean;provider:BookingProviderName;accountId:string|null}>(`select status='connected' and revision=$4 and write_calendar_id=$5 as ok,provider,account_id as "accountId" from booking_calendar_connections where id=$1::uuid and workspace_id=$2::uuid and user_id=$3::uuid for share`,[c.connectionId,session.workspaceId,session.userId,c.revision,c.calendarId]);
@@ -278,12 +279,22 @@ async function providerWrite(session:AppSession,row:BookingRecord,options:Bookin
   const rules=row.operationTarget?.rules??row.rules;return {operationId:row.operationId!,bookingId:row.id,title:row.title,startsAt:row.operationTarget?.startsAt??row.startsAt,endsAt:row.operationTarget?.endsAt??row.endsAt,timeZone:rules.timeZone,kind:row.kind,location:rules.location,...(invitation?{invitation}:{})};
 }
 export async function confirmBooking(session:AppSession,id:string,options:BookingServiceOptions={}) {
-  assertSecretariatRefreshAvailable(options);
+  const pilot=options.secretariatPilotSessionId;
+  if(pilot!==undefined){
+    assertCrmUuid(pilot);
+    if(options.connectionResolver||options.providerFactory||options.drivingRouter)throw new BookingError("SECRETARIAT_BOOKING_ADAPTER_FORBIDDEN",403);
+    assertRuntime(options);
+  }
   assertCrmUuid(id);const pre=await withBookingTransaction(session,async(tx,fresh)=>{await expireBookingHolds(tx,fresh,clock(options));return readBooking(tx,fresh,id);},options);
   if(options.secretariatPilotSessionId!==undefined && pre.secretariatMessagePolicy!=="outlook_only")
     throw new BookingError("SECRETARIAT_MESSAGE_BINDING_REQUIRED",403);
   if(pre.state!=="held")return pre;
-  const c=await connection(session,pre.provider,options);matchingConnection(pre,c);const provider=await adapter(session,pre.provider,options);
+  if(pilot!==undefined && (pre.provider!=="microsoft"||pre.kind!=="teams"||!pre.recipientEmail))
+    throw new BookingError("SECRETARIAT_MESSAGE_BINDING_REQUIRED",403);
+  const confirmedAccess=pilot===undefined?undefined:await getConfirmedBookingAccess(scope(session),{
+    sessionId:pilot,bookingId:pre.id,recipientEmail:pre.recipientEmail!,connectionId:pre.connectionId,revision:pre.connectionRevision,calendarId:pre.calendarId});
+  const c=confirmedAccess??await connection(session,pre.provider,options);
+  matchingConnection(pre,c);const provider=await adapter(session,pre.provider,options,confirmedAccess);
   const travel=hasTravel(pre.rules)?await evaluateTravel(session,pre.kind,pre.startsAt,pre.rules,provider,options,pre):null;
   const claimed=await withBookingTransaction(session,async(tx,fresh)=>{
     await bookingResourceLock(tx,fresh);await options.authorize?.(tx,fresh);await expireBookingHolds(tx,fresh,clock(options));const row=await readBooking(tx,fresh,id);

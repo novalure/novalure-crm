@@ -306,6 +306,35 @@ export async function getBookingCalendarAccess(scope: TenantScope, provider: Boo
     await assertBookingActivation(scope,{provider,connectionId:current.id,accountId:current.accountId,calendarId:current.writeCalendarId});
   }
   const {connection,accessToken} = await refreshBookingCalendars(scope,provider);
+  return selectedBookingAccess(scope,provider,connection,accessToken);
+}
+
+/** Confirm may reuse a still-valid credential only for the signed reservation.
+ * A pending rotation or expired token must be handled by the protected refresh path. */
+export async function getConfirmedBookingAccess(scope:TenantScope,binding:{
+  sessionId:string;bookingId:string;recipientEmail:string;connectionId:string;calendarId:string;revision:number
+}) {
+  const snapshot={...binding};
+  const provider="microsoft";
+  if(process.env.VERCEL_ENV==="production" || bookingRuntimeMode()==="production")assertBookingOAuthConfiguration(provider);
+  const credentials=await withTenantTransaction(scope,async tx=>{
+    const recipientHash=createHash("sha256").update(snapshot.recipientEmail).digest("hex");
+    const gate=await tx.queryOne<{allowed:boolean}>(
+      "select public.crm_secretariat_confirm_refresh_open($1,$2,$3,$4,$5,$6,$7) as allowed",
+      [snapshot.sessionId,snapshot.bookingId,recipientHash,scope.workspaceId,scope.actorId,snapshot.connectionId,snapshot.revision]);
+    if(gate?.allowed!==true)throw new BookingConnectionError("calendar_refresh_reconciliation_required",503);
+    const row=await selectConnection(tx,scope,provider,true);
+    if(!row || row.status!=="connected" || row.id!==snapshot.connectionId || Number(row.revision)!==snapshot.revision ||
+      row.writeCalendarId!==snapshot.calendarId || !row.encryptedTokens)
+      throw new BookingConnectionError("calendar_binding_changed",409);
+    if(!row.expiresAt || !(new Date(row.expiresAt).getTime()>Date.now()+60_000))
+      throw new BookingConnectionError("calendar_guarded_refresh_required",503);
+    return {connection:metadata(row),accessToken:decryptBookingTokens(scope,provider,row.encryptedTokens).accessToken};
+  });
+  return selectedBookingAccess(scope,provider,credentials.connection,credentials.accessToken);
+}
+
+async function selectedBookingAccess(scope:TenantScope,provider:BookingProvider,connection:BookingConnection,accessToken:string) {
   const calendar = connection.calendars.find(c => c.id === connection.writeCalendarId);
   if (!calendar?.canWrite || calendar.protectedReadOnly || isProtectedBookingCalendar(calendar.name)) throw new BookingConnectionError("calendar_write_unavailable");
   if (connection.conflictCalendarIds.some(id => !connection.calendars.some(c => c.id === id && c.canRead)))
