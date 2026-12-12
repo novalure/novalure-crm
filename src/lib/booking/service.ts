@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { AppSession } from "@/lib/auth/session";
 import { assertCrmUuid, crmPayloadDigest, type TenantTransactionOptions, type TenantTransaction } from "@/lib/crm-command";
 import type { TenantScope } from "@/lib/db/tenant-client";
-import { assertConfirmedCalendarOpen, getBookingCalendarAccess, getConfirmedBookingAccess } from "./connections";
+import { assertConfirmedCalendarOpen, getBookingCalendarAccess, getConfirmedBookingAccess, type SignedBookingRefresh } from "./connections";
 import { assertBookingRuntime, bookingRuntimeMode } from "./runtime";
 import { assertBookingActivation } from "./activation";
 import { BookingProviderError, createBookingProvider, createBookingProviderWithAccess, type BookingProviderOptions } from "./providers";
@@ -25,6 +25,7 @@ export type BookingServiceOptions = TenantTransactionOptions & {
   authorize?:(tx:TenantTransaction,fresh:AppSession)=>Promise<void>;
   /** Future trusted host only. Reference alone gives no authority; DB must verify it. */
   secretariatPilotSessionId?:string;
+  secretariatRefreshAuthorization?:SignedBookingRefresh;
 };
 const clock=(options:BookingServiceOptions)=>options.now?.()??Date.now();
 const scope=(session:AppSession)=>({workspaceId:session.workspaceId,actorId:session.userId});
@@ -295,7 +296,7 @@ export async function confirmBooking(session:AppSession,id:string,options:Bookin
   if(pre.state!=="held")return pre;
   if(pilot!==undefined && !(Date.parse(pre.expiresAt)>clock(options)))throw new BookingError("SECRETARIAT_HOLD_EXPIRED",409);
   const confirmedAccess=pilot===undefined?undefined:await getConfirmedBookingAccess(scope(session),{
-    sessionId:pilot,bookingId:pre.id,recipientEmail:pre.recipientEmail!,connectionId:pre.connectionId,revision:pre.connectionRevision,calendarId:pre.calendarId});
+    sessionId:pilot,bookingId:pre.id,recipientEmail:pre.recipientEmail!,connectionId:pre.connectionId,revision:pre.connectionRevision,calendarId:pre.calendarId},options.secretariatRefreshAuthorization);
   const c=confirmedAccess??await connection(session,pre.provider,options);
   matchingConnection(pre,c);const provider=await adapter(session,pre.provider,options,confirmedAccess);
   const travel=hasTravel(pre.rules)?await evaluateTravel(session,pre.kind,pre.startsAt,pre.rules,provider,options,pre):null;
