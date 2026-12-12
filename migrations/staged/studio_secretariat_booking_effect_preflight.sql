@@ -16,6 +16,7 @@ declare g record;
 begin
  if session_user<>'novalure_app' or p_session is null or p_booking is null or p_operation is null
    or p_recipient_hash is null or p_recipient_hash!~'^[a-f0-9]{64}$' then return false;end if;
+ if public.crm_secretariat_confirmed_booking(p_session,p_booking,p_recipient_hash) is not true then return false;end if;
  select a.*,s.expires_at as session_deadline into g from public.crm_secretariat_booking_pilot_grants a
    join public.crm_secretariat_booking_owner_decisions d on d.grant_id=a.id and d.decision_id=a.decision_id
    join public.crm_secretariat_booking_pilot_sessions b on b.grant_id=a.id

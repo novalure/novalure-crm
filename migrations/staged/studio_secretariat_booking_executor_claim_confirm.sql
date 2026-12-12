@@ -1,5 +1,5 @@
 -- DRAFT ONLY. Existing-channel confirm claim, no provider call or runtime
--- EXECUTE. Confirm-specific INSERT/SELECT rights and RLS are not installed.
+-- EXECUTE. Install the separate confirmation writer and its RLS first.
 -- OIDC/signature verification and a same-transaction nonce are host duties.
 do $guard$ begin
  if current_user<>'crm_website_sales_metadata_owner' or current_user=session_user
@@ -8,6 +8,7 @@ do $guard$ begin
    or to_regprocedure('public.crm_secretariat_booking_executor_source(uuid,text,uuid)') is null
    or to_regprocedure('public.crm_secretariat_booking_executor_organizer(uuid,uuid,text)') is null
    or to_regprocedure('public.crm_secretariat_booking_executor_check_payload(uuid,uuid,text,uuid,text,uuid,uuid,timestamptz,text,text,date)') is null
+   or to_regprocedure('public.crm_secretariat_claim_confirmation(uuid,uuid,text,text)') is null
    or to_regclass('public.crm_secretariat_booking_claim_bindings') is null then
   raise exception 'SECRETARIAT_CONFIRM_INSTALLER_REQUIRED' using errcode='42501';end if;
 end $guard$;
@@ -16,8 +17,8 @@ create function public.crm_secretariat_booking_executor_claim_confirm(p_principa
 language plpgsql volatile security definer set search_path=pg_catalog,public as $fn$
 <<claim_confirm>>
 declare n public.crm_secretariat_booking_transport_nonces; g public.crm_secretariat_booking_pilot_grants;
- s record; op record; binding record; reservation record; summary jsonb; request_hash text; body_hash text;
- operation_id uuid; core_key uuid; changed integer;
+ s record; op record; binding record; summary jsonb; request_hash text; body_hash text;
+ operation_id uuid; core_key uuid;
 begin
  if session_user<>'novalure_secretariat_booking_executor' or current_setting('session_replication_role')<>'origin'
    or p_principal is null or p_grant is null or p_session is null or p_nonce is null or p_booking is null
@@ -46,21 +47,17 @@ begin
    or public.crm_secretariat_booking_executor_check_payload(p_principal,p_grant,p_hash,p_session,'confirm',p_booking,null,null,null,
      encode(public.digest(convert_to(p_summary_bytes,'UTF8'),'sha256'),'hex'),null) is not true
    or n.expires_at<=clock_timestamp() then raise exception 'SECRETARIAT_CONFIRM_DENIED' using errcode='42501';end if;
- -- A signed machine consent flag is not an Owner-confirmed, recipient-bound
- -- test consent. Until that separate evidence is issued and locked here, no
- -- confirm operation or other write may be created by this draft.
- raise exception 'SECRETARIAT_TEST_CONSENT_NOT_QUALIFIED' using errcode='42501';
  select * into g from public.crm_secretariat_booking_pilot_grants where id=p_grant and principal_id=p_principal for share;
  if not found or summary->>'startsAt' is distinct from to_char(g.selected_start at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
    or summary->>'timeZone' is distinct from g.time_zone then raise exception 'SECRETARIAT_CONFIRM_DENIED' using errcode='42501';end if;
  select id,workspace_id,organizer_id,publication_id,assignment_id,publication_revision,channel,binding_id,relation,
-   expires_at,revoked_at,request_count into s from public.booking_channel_sessions
+   expires_at,revoked_at into s from public.booking_channel_sessions
    where id=p_session and workspace_id=g.workspace_id and organizer_id=g.organizer_id for update;
  if not found or s.publication_id is distinct from g.publication_id or s.assignment_id is distinct from g.appointment_type_id
    or s.publication_revision is distinct from g.publication_revision or s.channel is distinct from 'chat'
    or s.binding_id is distinct from g.id::text or s.relation->>'source' is distinct from 'secretariat_pilot'
    or s.relation->>'sourceId' is distinct from g.id::text or s.revoked_at is not null
-   or s.expires_at<=clock_timestamp() or s.request_count>=200 then raise exception 'SECRETARIAT_CONFIRM_DENIED' using errcode='42501';end if;
+   or s.expires_at<=clock_timestamp() then raise exception 'SECRETARIAT_CONFIRM_DENIED' using errcode='42501';end if;
  perform 1 from public.booking_publications p
    join public.booking_publication_assignments a on a.publication_id=p.id and a.workspace_id=p.workspace_id
    join public.booking_calendar_connections c on c.id=g.connection_id and c.workspace_id=g.workspace_id and c.user_id=g.organizer_id
@@ -81,37 +78,27 @@ begin
  perform set_config('app.secretariat_hold_nonce',p_nonce::text,true);
  perform set_config('app.secretariat_hold_session',p_session::text,true);
  perform set_config('app.secretariat_hold_body_hash',body_hash,true);
- update public.booking_channel_sessions set request_count=request_count+1 where id=s.id;
- get diagnostics changed = row_count;
- if changed<>1 then raise exception 'SECRETARIAT_CONFIRM_DENIED' using errcode='42501';end if;
- select o.id,o.core_key,o.booking_id,o.state,o.request_hash,o.error_code,o.consent_at into op from public.booking_channel_operations o
-   where o.session_id=s.id and o.action='confirm' and o.client_key=p_booking for share;
- if found then
-  if op.request_hash is distinct from body_hash or op.booking_id is distinct from p_booking or op.consent_at is null then
-    raise exception 'SECRETARIAT_CONFIRM_CONFLICT' using errcode='23505';end if;
+ perform public.crm_secretariat_increment_hold_counter(s.id,false);
+ select * into strict op from public.crm_secretariat_claim_confirmation(s.id,p_booking,p_body_bytes,p_summary_bytes);
+ if op.request_hash is distinct from body_hash or op.booking_id is distinct from p_booking then
+   raise exception 'SECRETARIAT_CONFIRM_CONFLICT' using errcode='23505';end if;
+ if not op.created then
   select cb.* into binding from public.crm_secretariat_booking_claim_bindings cb where cb.grant_id=p_grant and cb.operation_id=op.id limit 1 for share;
   if not found or binding.session_id is distinct from s.id or binding.action is distinct from 'confirm'
     or binding.client_key is distinct from p_booking or binding.request_hash is distinct from request_hash
     or binding.body_hash is distinct from body_hash then raise exception 'SECRETARIAT_CONFIRM_DENIED' using errcode='42501';end if;
-  insert into public.crm_secretariat_booking_claim_bindings(grant_id,nonce,session_id,operation_id,action,client_key,request_hash,body_hash)
-    values(p_grant,p_nonce,s.id,op.id,'confirm',p_booking,request_hash,body_hash);
+  -- The fresh transport nonce was already consumed. Preserve the first claim as the sole dispatch authority.
   if public.crm_secretariat_booking_executor_source(p_grant,p_hash,p_principal) is not true
     or public.crm_secretariat_booking_executor_organizer(p_principal,p_grant,p_hash) is not true
     or n.expires_at<=clock_timestamp() or s.expires_at<=clock_timestamp() then raise exception 'SECRETARIAT_CONFIRM_DENIED' using errcode='42501';end if;
   return jsonb_build_object('claimed',false,'operationId',op.id,'coreKey',op.core_key,'bookingId',op.booking_id,'state',op.state,'errorCode',op.error_code);
  end if;
- select r.id,r.state,r.expires_at into reservation from public.booking_reservations r
-   where r.id=p_booking and r.workspace_id=g.workspace_id and r.organizer_id=g.organizer_id for share;
- if not found or reservation.state is distinct from 'held' or reservation.expires_at is null
-   or reservation.expires_at<=clock_timestamp() then raise exception 'SECRETARIAT_CONFIRM_DENIED' using errcode='42501';end if;
- operation_id:=gen_random_uuid(); core_key:=gen_random_uuid();
- insert into public.booking_channel_operations(id,workspace_id,organizer_id,session_id,action,client_key,core_key,request_hash,booking_id,state,consent_at)
- values(operation_id,s.workspace_id,s.organizer_id,s.id,'confirm',p_booking,core_key,body_hash,p_booking,'attempting',clock_timestamp());
+ operation_id:=op.id; core_key:=op.core_key;
  insert into public.crm_secretariat_booking_claim_bindings(grant_id,nonce,session_id,operation_id,action,client_key,request_hash,body_hash)
  values(p_grant,p_nonce,s.id,operation_id,'confirm',p_booking,request_hash,body_hash);
  if public.crm_secretariat_booking_executor_source(p_grant,p_hash,p_principal) is not true
    or public.crm_secretariat_booking_executor_organizer(p_principal,p_grant,p_hash) is not true
-   or n.expires_at<=clock_timestamp() or s.expires_at<=clock_timestamp() or reservation.expires_at<=clock_timestamp() then
+   or n.expires_at<=clock_timestamp() or s.expires_at<=clock_timestamp() then
    raise exception 'SECRETARIAT_CONFIRM_DENIED' using errcode='42501';end if;
  return jsonb_build_object('claimed',true,'operationId',operation_id,'coreKey',core_key,'bookingId',p_booking,'state','attempting','errorCode',null);
 end $fn$;

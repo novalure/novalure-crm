@@ -4,13 +4,12 @@ import { Pool, type PoolClient } from "@neondatabase/serverless";
 import { getCrmMachineBearer, verifyCrmMachineToken, type CrmMachineAuthOptions } from "@/lib/crm-machine-auth";
 import { getTrustedAuthClientIp, protectLowEntropyValue } from "@/lib/auth/auth-security";
 import { studioEnquiryProject } from "@/lib/studio-enquiry-contract";
-import { crmPayloadDigest } from "@/lib/crm-command";
+import { crmCanonicalPayload, crmPayloadDigest } from "@/lib/crm-command";
 import { digestSecretariatTestDecision, parseSecretariatTestDecision, verifySecretariatTestDecision, type SecretariatTestDecision } from "./secretariat-decision-contract";
 import { matchesSecretariatDecisionScope, snapshotSecretariatBookingDispatch, type SecretariatBookingSnapshot } from "./secretariat-booking-payload";
 import { secretariatSessionRequestBytes, snapshotSecretariatSessionRequest, verifySecretariatSessionRequest } from "./secretariat-session-contract";
 import { secretariatSessionReviewBytes, snapshotSecretariatSessionReview } from "./secretariat-session-review-contract";
 import { verifySecretariatSessionReviewProof } from "./secretariat-session-review-proof";
-import { secretariatHoldClaimBytes } from "./secretariat-hold-claim";
 import {secretariatRefreshReviewBytes,snapshotSecretariatRefreshReview} from "./secretariat-refresh-review-contract";
 import {refreshReviewProofExpiry,verifySecretariatRefreshReviewProof} from "./secretariat-refresh-review-proof";
 import {secretariatRefreshStartBytes,snapshotSecretariatRefreshStart} from "./secretariat-refresh-start-contract";
@@ -37,7 +36,7 @@ const transactions=new WeakMap<SecretariatExecutorTransaction,PrivateTransaction
 const sessionStatusMethod:unique symbol=Symbol("secretariat-session-status");
 const sessionIssueMethod:unique symbol=Symbol("secretariat-session-issue");
 const sessionReviewMethod:unique symbol=Symbol("secretariat-session-review");
-const holdClaimMethod:unique symbol=Symbol("secretariat-hold-claim");
+const operationClaimMethod:unique symbol=Symbol("secretariat-operation-claim");
 let cached:Pool|null=null, cachedUrl="";
 const unavailable=():never=>{throw new Error("SECRETARIAT_EXECUTOR_UNAVAILABLE");};
 
@@ -262,13 +261,20 @@ export async function bindSecretariatExecutorWorkload(tx:SecretariatExecutorTran
       async verifyAndConsume(proof:string,signature:string,dispatch:unknown){
         return (await verifyAndConsume(proof,signature,dispatch))?.dispatch??null;
       },
-      async [holdClaimMethod](proof:string,signature:string,rawHold:unknown){
-        const verified=await verifyAndConsume(proof,signature,rawHold);
-        if(!verified||verified.dispatch.action!=="hold")return unavailable();
-        const bytes=secretariatHoldClaimBytes(verified.dispatch);
-        const rows=await state.queryRows<{result:unknown}>(
-          "select public.crm_secretariat_booking_executor_claim_hold($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid,$6::text,$7::text) as result",
-          [principal.principal_id,candidate.grantId,decisionHash,sessionId,verified.nonce,bytes.request,bytes.body]);
+      async [operationClaimMethod](proof:string,signature:string,rawOperation:unknown){
+        const verified=await verifyAndConsume(proof,signature,rawOperation);
+        if(!verified || (verified.dispatch.action!=="hold" && verified.dispatch.action!=="confirm"))return unavailable();
+        const dispatch=verified.dispatch;
+        const identity=[principal.principal_id,candidate.grantId,decisionHash,sessionId,verified.nonce];
+        const requestBytes=crmCanonicalPayload(dispatch),bodyBytes=crmCanonicalPayload(dispatch.body);
+        const rows=dispatch.action==="hold"
+          ? await state.queryRows<{result:unknown}>(
+            "select public.crm_secretariat_booking_executor_claim_hold($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid,$6::text,$7::text) as result",
+            [...identity,requestBytes,bodyBytes])
+          : await state.queryRows<{result:unknown}>(
+            "select public.crm_secretariat_booking_executor_claim_confirm($1::uuid,$2::uuid,$3::text,$4::uuid,$5::uuid,$6::uuid,$7::text,$8::text,$9::text) as result",
+            [...identity,dispatch.body.bookingId,requestBytes,bodyBytes,crmCanonicalPayload(dispatch.body.summary)]);
+        const expectedBooking=dispatch.action==="confirm"?dispatch.body.bookingId:null;
         current();if(state.verifiedExpiresAt===undefined||state.verifiedExpiresAt<=Math.floor(Date.now()/1000))return unavailable();
         const value=rows.length===1?rows[0]!.result:null;
         if(!value||typeof value!=="object"||Array.isArray(value))return unavailable();
@@ -279,8 +285,9 @@ export async function bindSecretariatExecutorWorkload(tx:SecretariatExecutorTran
           !(result.bookingId===null||(typeof result.bookingId==="string"&&uuid.test(result.bookingId)))||
           !(result.errorCode===null||typeof result.errorCode==="string")||
           !["attempting","succeeded","unknown","rejected"].includes(String(result.state)))return unavailable();
+        if(dispatch.action==="confirm" && result.bookingId!==expectedBooking)return unavailable();
         if(result.claimed){
-          if(result.state!=="attempting"||result.bookingId!==null||result.errorCode!==null)return unavailable();
+          if(result.state!=="attempting"||result.bookingId!==expectedBooking||result.errorCode!==null)return unavailable();
           return Object.freeze({status:"CLAIMED" as const,operationId:result.operationId,coreKey:result.coreKey});
         }
         // Existing work must only be reconciled, never dispatched again.
@@ -470,14 +477,26 @@ export async function claimSecretariatBookingHold(input:{request:Request;candida
   test?:Parameters<typeof withSecretariatExecutorTransaction>[1]):Promise<SecretariatHoldClaimResult> {
   const hold=snapshotSecretariatBookingDispatch(input.hold);
   if(hold.action!=="hold")return unavailable();
+  return claimBookingOperation(input,hold,test);
+}
+
+export async function claimSecretariatBookingConfirmation(input:{request:Request;candidate:unknown;sessionId:string;confirmation:unknown;proof:string;signature:string},
+  test?:Parameters<typeof withSecretariatExecutorTransaction>[1]):Promise<SecretariatHoldClaimResult> {
+  const confirmation=snapshotSecretariatBookingDispatch(input.confirmation);
+  if(confirmation.action!=="confirm")return unavailable();
+  return claimBookingOperation(input,confirmation,test);
+}
+
+async function claimBookingOperation(input:{request:Request;candidate:unknown;sessionId:string;proof:string;signature:string},
+  dispatch:ReturnType<typeof snapshotSecretariatBookingDispatch>,test?:Parameters<typeof withSecretariatExecutorTransaction>[1]):Promise<SecretariatHoldClaimResult> {
   const candidate=parseSecretariatTestDecision(input.candidate),proof=input.proof,signature=input.signature,sessionId=input.sessionId;
   if(!uuid.test(sessionId))return unavailable();
   const token=getCrmMachineBearer(input.request.headers);if(!token)return unavailable();
   const request={headers:new Headers({authorization:`Bearer ${token}`})};
   return withSecretariatExecutorTransaction(async tx=>{
     const bound=await bindSecretariatExecutorWorkload(tx,request,candidate,sessionId);
-    const internal=bound as typeof bound & { [holdClaimMethod](proof:string,signature:string,raw:unknown):Promise<SecretariatHoldClaimResult> };
-    return internal[holdClaimMethod](proof,signature,hold);
+    const internal=bound as typeof bound & { [operationClaimMethod](proof:string,signature:string,raw:unknown):Promise<SecretariatHoldClaimResult> };
+    return internal[operationClaimMethod](proof,signature,dispatch);
   },test);
 }
 

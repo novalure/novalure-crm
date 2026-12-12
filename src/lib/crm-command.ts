@@ -75,7 +75,7 @@ export function crmCommandErrorResponse(error: unknown, correlationId?: string):
   return Response.json({ error: "CRM operation unavailable; retry with the same idempotency key", code: "CRM_UNAVAILABLE", correlationId: correlationId ?? null, contractVersion: "1" }, { status: 503 });
 }
 
-export function crmPayloadDigest(value: unknown): string {
+export function crmCanonicalPayload(value: unknown): string {
   const seen = new WeakSet<object>();
   function canonical(item: unknown): unknown {
     if (item === null || typeof item === "string" || typeof item === "boolean") return item;
@@ -91,7 +91,11 @@ export function crmPayloadDigest(value: unknown): string {
     seen.delete(item);
     return result;
   }
-  return createHash("sha256").update(JSON.stringify(canonical(value))).digest("hex");
+  return JSON.stringify(canonical(value));
+}
+
+export function crmPayloadDigest(value: unknown): string {
+  return createHash("sha256").update(crmCanonicalPayload(value)).digest("hex");
 }
 
 async function currentMember(tx: TenantTransaction, session: AppSession) {

@@ -6,7 +6,7 @@ import { CRM_MACHINE_AUDIENCE, CRM_MACHINE_ENVIRONMENT, CRM_MACHINE_ISSUER, CRM_
   CRM_MACHINE_PROJECT_ID, CRM_MACHINE_SUBJECT, CRM_MACHINE_WORKSPACE_ID, type CrmMachineAuthOptions } from "../src/lib/crm-machine-auth";
 import { crmPayloadDigest } from "../src/lib/crm-command";
 import { digestSecretariatTestDecision } from "../src/lib/booking/secretariat-decision-contract";
-import { bindSecretariatExecutorWorkload, claimSecretariatBookingHold, issueSecretariatSession, reconcileSecretariatSessionStatus, requestSecretariatSessionReview, requestSecretariatRefreshReview, startSecretariatRefresh, withSecretariatExecutorTransaction } from "../src/lib/booking/secretariat-executor-transaction";
+import { bindSecretariatExecutorWorkload, claimSecretariatBookingConfirmation, claimSecretariatBookingHold, issueSecretariatSession, reconcileSecretariatSessionStatus, requestSecretariatSessionReview, requestSecretariatRefreshReview, startSecretariatRefresh, withSecretariatExecutorTransaction } from "../src/lib/booking/secretariat-executor-transaction";
 import { snapshotSecretariatBookingDispatch } from "../src/lib/booking/secretariat-booking-payload";
 import { secretariatSessionRequestBytes, snapshotSecretariatSessionRequest, verifySecretariatSessionRequest } from "../src/lib/booking/secretariat-session-contract";
 import { snapshotSecretariatSessionReview } from "../src/lib/booking/secretariat-session-review-contract";
@@ -25,7 +25,7 @@ const candidate={contractVersion:"crm-secretariat-booking-test-decision-v2",mode
   originalContactId:id(11),originalAcceptedAt:"2026-12-01T10:00:00.000Z",targetContactId:id(12),organizerId:id(13),publicationId:id(14),publicationRevision:1,
   appointmentTypeId:id(15),connectionId:id(16),connectionRevision:1,calendarId:"synthetic-calendar",appointmentKind:"teams",eventTitle:"Synthetischer Termin",organizerName:"Synthetischer Organisator",testRecipientDigest:createHash("sha256").update(testRecipient).digest("hex"),testConsent:true,
   selectedStart:"2026-12-11T10:00:00.000Z",selectedEnd:"2026-12-11T10:30:00.000Z",availabilityDate:"2026-12-11",timeZone:"Europe/Vienna",
-  consentReference:id(17),summaryDigest:"b".repeat(64),holdKey:id(18),receiverDeploymentId:"dpl_synthetic",receiverRevision:"c".repeat(40),
+  consentReference:id(17),summaryDigest:crmPayloadDigest({kind:"teams",location:"",startsAt:"2026-12-11T10:00:00.000Z",timeZone:"Europe/Vienna"}),holdKey:id(18),receiverDeploymentId:"dpl_synthetic",receiverRevision:"c".repeat(40),
   notBefore:"2026-12-11T09:00:00.000Z",expiresAt:"2026-12-11T09:30:00.000Z"};
 const receiver={NODE_ENV:"test" as const,VERCEL:"1",VERCEL_ENV:"production",VERCEL_PROJECT_ID:studioEnquiryProject,
   VERCEL_DEPLOYMENT_ID:candidate.receiverDeploymentId,VERCEL_GIT_COMMIT_SHA:candidate.receiverRevision};
@@ -64,6 +64,8 @@ function fixture(settings:{principal?:string;source?:boolean;payload?:boolean;ex
       return {rows:[{valid:settings.clock==="before"?false:settings.clock==="after"?clockCalls===1:true}]};}
     if(sql.includes("secretariat_session_review_request(")){reviewArgs.push(args);if(settings.expireAfterReview)Date.now=()=>((now+31)*1000);
       return {rows:[{result:settings.reviewResult??{status:"CREATED",taskId:id(60)}}]};}
+    if(sql.includes("executor_claim_confirm(")){holdArgs.push(args);return {rows:[{result:settings.holdResult??
+      {claimed:true,operationId:id(61),coreKey:id(62),bookingId:args[5],state:"attempting",errorCode:null}}]};}
     if(sql.includes("executor_claim_hold(")){holdArgs.push(args);return {rows:[{result:settings.holdResult??
       {claimed:true,operationId:id(61),coreKey:id(62),bookingId:null,state:"attempting",errorCode:null}}]};}
     if(sql.includes("executor_consume(")){const accepted=!consumed;consumed=true;
@@ -400,4 +402,22 @@ test("hold claim uses the signed snapshot and never redispatches an existing ope
   assert.equal(expired.statements.at(-1),"commit");assert.equal(expired.statements.includes("rollback"),false);
   const malformed=fixture({holdResult:{claimed:true,operationId:id(61),coreKey:id(62),bookingId:null,state:"unknown",errorCode:null}});
   await assert.rejects(claimSecretariatBookingHold(input,malformed),/SECRETARIAT_EXECUTOR_UNAVAILABLE/);assert.ok(malformed.statements.includes("rollback"));
+});
+
+test("confirmation claim binds the signed booking and summary; replay yields no dispatch key",async()=>{
+  const confirmation={action:"confirm",body:{bookingId:id(63),consent:true,summary:{
+    startsAt:candidate.selectedStart,timeZone:candidate.timeZone,kind:"teams",location:""}}};
+  const input={request:new Request("https://example.invalid",{headers:{authorization:`Bearer ${token()}`}}),
+    candidate,sessionId:id(40),confirmation,...signed(confirmation)};
+  const f=fixture();
+  assert.equal((await claimSecretariatBookingConfirmation(input,f)).status,"CLAIMED");
+  const args=f.holdArgs[0]!;
+  assert.equal(args[5],confirmation.body.bookingId);
+  assert.equal(createHash("sha256").update(String(args[6])).digest("hex"),crmPayloadDigest(confirmation));
+  assert.equal(createHash("sha256").update(String(args[8])).digest("hex"),candidate.summaryDigest);
+  const existing=fixture({holdResult:{claimed:false,operationId:id(61),coreKey:id(62),bookingId:id(63),state:"unknown",errorCode:null}});
+  assert.deepEqual(await claimSecretariatBookingConfirmation(input,existing),{status:"EXISTING",operationId:id(61),bookingId:id(63),state:"unknown"});
+  const wrong=fixture();
+  await assert.rejects(claimSecretariatBookingConfirmation({...input,confirmation:{...confirmation,body:{...confirmation.body,bookingId:id(64)}}},wrong));
+  assert.equal(wrong.holdArgs.length,0);
 });

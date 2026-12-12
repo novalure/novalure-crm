@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -9,6 +9,12 @@ import path from "node:path";
 // production data, provider calls, permanent rights or schema are involved.
 // Synthetic decision rows, temporary table/RLS leases and SET SESSION
 // AUTHORIZATION do not prove MFA/OIDC or production privilege qualification.
+// Preserve the original node entry point while loading the same server-only TypeScript adapter as the CRM.
+if (!process.execArgv.includes('--conditions=react-server') || !process.execArgv.includes('tsx')) {
+  const child=spawnSync(process.execPath,['--conditions=react-server','--import','tsx',process.argv[1]],{stdio:'inherit',windowsHide:true});
+  if(child.error)throw child.error;
+  process.exit(child.status??1);
+}
 const require = createRequire(import.meta.url);
 const { Client } = require("pg");
 const pgCtl = require("@embedded-postgres/windows-x64").pg_ctl;
@@ -73,7 +79,10 @@ try {
   const recipientDigest=createHash('sha256').update(syntheticEmail,'utf8').digest('hex');
   const organizerName=(await client.query('select name from public.workspace_users where id=$1',[original.organizer_id])).rows[0].name;
   await client.query('update public.contacts set email=$2 where id=(select target_contact_id from public.crm_secretariat_booking_pilot_grants where id=$1)',[original.grant_id,syntheticEmail]);
-  await copy("crm_secretariat_booking_pilot_grants", original.grant_id, {id:grant,principal_id:principal,source_grant_id:source,decision_id:decision,delegation_public_key:key(),test_recipient_digest:recipientDigest,organizer_name:organizerName,revoked_at:null,not_before:start,expires_at:end});
+  const selected=(await client.query('select selected_start,time_zone from crm_secretariat_booking_pilot_grants where id=$1',[original.grant_id])).rows[0];
+  const summaryBytes=JSON.stringify({kind:'teams',location:'',startsAt:new Date(selected.selected_start).toISOString(),timeZone:selected.time_zone});
+  const summaryHash=createHash('sha256').update(summaryBytes).digest('hex');
+  await copy("crm_secretariat_booking_pilot_grants", original.grant_id, {id:grant,summary_digest:summaryHash,principal_id:principal,source_grant_id:source,decision_id:decision,delegation_public_key:key(),test_recipient_digest:recipientDigest,organizer_name:organizerName,revoked_at:null,not_before:start,expires_at:end});
   const syntheticTargetId=(await client.query('select target_contact_id from public.crm_secretariat_booking_pilot_grants where id=$1',[grant])).rows[0].target_contact_id;
   const serviceGrant=randomUUID(),serviceDecision=randomUUID();
   await copy('crm_secretariat_booking_pilot_grants',grant,{id:serviceGrant,decision_id:serviceDecision,delegation_public_key:key()});
@@ -565,11 +574,99 @@ try {
     JSON.stringify({timeZone:g.time_zone}),hex(),held.coreKey,syntheticEmail]);
   assert.deepEqual(reservation.rows,[{policy:'outlook_only',grant_id:grant}]);
   // Use the ordinary booking login and its actual ACL before any provider dispatch.
+  assert.equal((await client.query("update booking_channel_operations set state='succeeded',booking_id=$2 where id=$1 and state='attempting'",[held.operationId,bookingId])).rowCount,1);
+  await client.query('reset session authorization');
+  await client.query('set session authorization neondb_owner');
+  await client.query('grant crm_secretariat_hold_writer to neondb_owner with admin false,inherit false,set true granted by current_user');
+  await client.query('grant create on schema public to crm_secretariat_hold_writer');
+  await client.query('set local role crm_website_sales_metadata_owner');
+  await client.query(await stage('confirm_scope'));
+  await client.query('reset role');
+  await client.query(await stage('confirm_rights'));
+  await client.query('set local role crm_secretariat_hold_writer');
+  await client.query(await stage('confirm_write'));
+  await client.query('reset role');
+  await client.query('revoke create on schema public from crm_secretariat_hold_writer');
+  await client.query('revoke crm_secretariat_hold_writer from neondb_owner granted by current_user');
+  await client.query('set local role crm_website_sales_metadata_owner');
+  await client.query(await stage('executor_claim_confirm'));
+  await client.query(await stage('confirmed_binding'));
+  await client.query('grant execute on function public.crm_secretariat_booking_executor_claim_confirm(uuid,uuid,text,uuid,uuid,uuid,text,text,text) to novalure_secretariat_booking_executor');
+  await client.query('reset role');await client.query('reset session authorization');
+  const confirmBody='{"bookingId":"'+bookingId+'","consent":true,"summary":'+summaryBytes+'}';
+  const confirmRequest='{"action":"confirm","body":'+confirmBody+'}';
+  async function confirmationNonce() {
+    const nonce=randomUUID();
+    await client.query("insert into public.crm_secretariat_booking_transport_nonces(grant_id,nonce,decision_hash,request_hash,expires_at,transaction_id) values($1,$2,$3,$4,$5,pg_current_xact_id())",
+      [grant,nonce,result.decisionHash,createHash('sha256').update(confirmRequest).digest('hex'),end]);
+    await client.query('set session authorization novalure_secretariat_booking_executor');
+    await client.query("select set_config('app.actor_id',$1,true),set_config('app.secretariat_hold_nonce','',true),set_config('app.secretariat_hold_body_hash','',true)",[g.actor_user_id]);
+    return [principal,grant,result.decisionHash,channel,nonce,bookingId,confirmRequest,confirmBody,summaryBytes];
+  }
+  const confirmSQL='select public.crm_secretariat_booking_executor_claim_confirm($1,$2,$3,$4,$5,$6,$7,$8,$9) result';
+  const firstArgs=await confirmationNonce();
+  await denied(()=>client.query(confirmSQL,firstArgs.map((v,i)=>i===1?foreignGrant:v)));
+  await denied(()=>client.query(confirmSQL,firstArgs.map((v,i)=>i===5?randomUUID():v)));
+  const confirmed=(await client.query(confirmSQL,firstArgs)).rows[0].result;
+  assert.equal(confirmed.claimed,true);assert.equal(confirmed.bookingId,bookingId);
+  await client.query('reset session authorization');
+  const replay=(await client.query(confirmSQL,await confirmationNonce())).rows[0].result;
+  assert.equal(replay.claimed,false);assert.equal(replay.operationId,confirmed.operationId);
+  await client.query('reset session authorization');
+  await client.query('set session authorization novalure_app');
+  await client.query("select set_config('app.actor_id',$1,true)",[g.organizer_id]);
+  const checkBinding=async(session,booking,digest)=>(await client.query('select public.crm_secretariat_confirmed_booking($1,$2,$3) matched',
+    [session,booking,digest])).rows[0].matched;
+  assert.equal(await checkBinding(channel,bookingId,recipientDigest),true,'signed confirmation and actual held booking');
+  assert.equal(await checkBinding(randomUUID(),bookingId,recipientDigest),false);
+  assert.equal(await checkBinding(channel,randomUUID(),recipientDigest),false);
+  assert.equal(await checkBinding(channel,bookingId,hex()),false);
+  const operation=randomUUID();
+  await client.query("insert into booking_operations(id,workspace_id,booking_id,organizer_id,kind,idempotency_key,request_hash,state) select $2,workspace_id,id,organizer_id,'create',id,request_hash,'processing' from booking_reservations where id=$1",[bookingId,operation]);
+  await client.query("update booking_reservations set state='processing',operation_id=$2,operation_kind='create',revision=revision+1 where id=$1",[bookingId,operation]);
+  const attempt=async(s,b,o,d)=>(await client.query('select public.crm_secretariat_claim_invitation($1,$2,$3,$4) permitted',[s,b,o,d])).rows[0].permitted;
+  assert.equal(await attempt(randomUUID(),bookingId,operation,recipientDigest),false);
+  assert.equal(await attempt(channel,bookingId,randomUUID(),recipientDigest),false);
+  assert.equal(await attempt(channel,bookingId,operation,hex()),false);
+  // The actual Microsoft adapter with exclusively in-memory fetch responses.
+  // The separate production effect fence stays closed during this transport test.
+  const {createBookingProviderWithAccess}=await import('../src/lib/booking/providers.ts');
+  const accountId=randomUUID(),calendar={id:g.calendar_id,name:'Synthetic',canWrite:true,canRead:true,protectedReadOnly:false,teamsSupported:true,meetSupported:false};
+  const scope={workspaceId:g.workspace_id,actorId:g.organizer_id};
+  const access={provider:'microsoft',userId:g.organizer_id,connectionId:g.connection_id,revision:Number(g.connection_revision),
+    accessToken:'fixture-token',accountId,accountLabel:'fixture@example.invalid',calendarId:calendar.id,calendar,calendars:[calendar],conflictCalendarIds:[]};
+  const env={NODE_ENV:'test',BOOKING_ENGINE_ENABLED:'1',BOOKING_MESSAGES_ENABLED:'1',BOOKING_TEST_BINDINGS_JSON:JSON.stringify([
+    {workspaceId:scope.workspaceId,userId:scope.actorId,provider:'microsoft',accountId,calendarId:calendar.id}])};
+  assert.ok(!process.env.VERCEL_ENV && process.env.BOOKING_PRODUCTION_ENABLED!=='1');
+  const prior=Object.fromEntries(Object.keys(env).map(key=>[key,process.env[key]])),network=globalThis.fetch;
+  let writes=0;
+  try {
+    Object.assign(process.env,env);
+    globalThis.fetch=async(url,init)=>{
+      const target=new URL(String(url));assert.equal(target.origin,'https://graph.microsoft.com');
+      if(target.pathname==='/v1.0/me')return Response.json({id:accountId,mail:access.accountLabel});
+      assert.equal(init.method,'POST');const body=JSON.parse(init.body);
+      assert.equal(body.attendees.length,1);assert.equal(body.attendees[0].emailAddress.address,syntheticEmail);
+      writes++;return Response.json({...body,id:'fixture-event','@odata.etag':'W/"1"'});
+    };
+    const adapter=createBookingProviderWithAccess(scope,access,{requireSecretariatInvitation:true,withInvitationWrite:async(effect,send)=>{
+      if(!await attempt(channel,effect.bookingId,effect.operationId,effect.graphFacts.recipientHash))throw Error('fixture dispatch refused');
+      return send();
+    }});
+    const write={bookingId,operationId:operation,title:g.event_title,startsAt:iso(g.selected_start),endsAt:iso(g.selected_end),
+      timeZone:g.time_zone,kind:'teams',location:'',invitation:{email:syntheticEmail,name:''}};
+    await assert.rejects(adapter.create({...write,bookingId:randomUUID()}));await assert.rejects(adapter.create({...write,operationId:randomUUID()}));
+    await assert.rejects(adapter.create({...write,invitation:{email:'other@example.invalid',name:''}}));assert.equal(writes,0);
+    await adapter.create(write);await assert.rejects(adapter.create(write));assert.equal(writes,1);
+  } finally {
+    globalThis.fetch=network;
+    for(const [key,value] of Object.entries(prior)){if(value===undefined)delete process.env[key];else process.env[key]=value;}
+  }
   await client.query('savepoint provider_preflight');
   await assert.rejects(client.query('select public.crm_secretariat_booking_check_effect($1,$2,$3,$4)',
     [channel,bookingId,randomUUID(),recipientDigest]), e=>e.code==='42501' && e.message.includes('crm_secretariat_booking_check_effect'));
   await client.query('rollback to savepoint provider_preflight');
-  console.log('Pilot decision -> hold -> Outlook-only reservation verified. Booking effect denied (42501); no provider dispatch.');
+  console.log('Signed confirmation bound to Outlook-only reservation; exactly one simulated Microsoft POST. Production effect preflight denied (42501).');
   await client.query('reset session authorization');
   await client.query('rollback to savepoint dedicated_counter');
   const counts=(await client.query(`select

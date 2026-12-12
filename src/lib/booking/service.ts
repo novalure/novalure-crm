@@ -15,7 +15,7 @@ import { createGoogleMapsRouter } from "./maps";
 import { createBookingTravelChecker, travelAppointments, TravelCheckError, type DrivingRouter, type TravelProof } from "./travel";
 import { bookingCalendarInvitation, normalizeBookingRecipient, syncBookingMessages } from "./messages";
 import { resolveBookingPropertyLocation } from "./property-locations";
-import { authorizeSecretariatInvitationEffect } from "./secretariat-booking-effect";
+import { authorizeSecretariatInvitationEffect, claimSecretariatInvitationAttempt } from "./secretariat-booking-effect";
 import { matchesSecretariatGraphBooking } from "./secretariat-graph-facts";
 export type BookingServiceOptions = TenantTransactionOptions & {
   providerFactory?: BookingProviderFactory; now?:()=>number;
@@ -61,7 +61,12 @@ async function adapter(session:AppSession,provider:BookingProviderName,options:B
   if(options.providerFactory)return options.providerFactory(scope(session),provider);
   return createBookingProvider(scope(session),provider,{pool:options.pool,statementTimeoutMs:options.statementTimeoutMs,
     ...(pilotSessionId!==undefined?{requireSecretariatInvitation:true}:{}),
-    withInvitationWrite:(effect,write)=>withBookingTransaction(session,async(tx,fresh)=>{
+    withInvitationWrite:async(effect,write)=>{
+      if(pilotSessionId!==undefined)await withBookingTransaction(session,async(tx,fresh)=>{
+        await options.authorize?.(tx,fresh);
+        await claimSecretariatInvitationAttempt(tx,pilotSessionId,effect);
+      },options);
+      return withBookingTransaction(session,async(tx,fresh)=>{
       await bookingResourceLock(tx,fresh);
       try {
         await options.authorize?.(tx,fresh);
@@ -82,7 +87,7 @@ async function adapter(session:AppSession,provider:BookingProviderName,options:B
         }
       } catch(error) { throw new BookingProviderError(error instanceof BookingError?error.code:"booking_invitation_unavailable","rejected"); }
       return write();
-    },options),
+    },options);},
     ...(options.authorize?{beforeWrite:()=>withBookingTransaction(session,async(tx,fresh)=>{await bookingResourceLock(tx,fresh);await options.authorize!(tx,fresh);},options)}:{})});
 }
 async function verifyConnection(tx:TenantTransaction,session:AppSession,c:{connectionId:string;calendarId:string;revision:number}) {
