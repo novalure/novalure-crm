@@ -39,10 +39,10 @@ try {
  await client.query(gateStage);
  const loadOwnerStage=async(file,stop)=>{const src=await readFile('migrations/staged/studio_secretariat_booking_'+file+'.sql','utf8');if(stop)assert.equal(src.split(stop).length,2);await client.query(stop?src.replace(stop,'null;'):src);};
  await loadOwnerStage('reconnect_connection_rights');
- await loadOwnerStage('refresh_connection_read',"raise exception 'BOOKING_REFRESH_CONNECTION_NOT_QUALIFIED' using errcode='42501';");
+ await loadOwnerStage('refresh_connection_read');
  await loadOwnerStage('refresh_task_rights',"raise exception 'BOOKING_REFRESH_TASK_NOT_QUALIFIED' using errcode='42501';");
  const listStage=(await readFile('migrations/staged/studio_secretariat_booking_refresh_owner_list.sql','utf8')).replace(" raise exception 'BOOKING_REFRESH_OWNER_LIST_NOT_QUALIFIED' using errcode='42501';",'');
- const attemptStage=(await readFile('migrations/staged/studio_secretariat_booking_refresh_attempts.sql','utf8')).replace(" raise exception 'BOOKING_REFRESH_ATTEMPT_NOT_QUALIFIED' using errcode='42501';",'');
+ const attemptStage=(await readFile('migrations/staged/studio_secretariat_booking_refresh_attempts.sql','utf8'));
  await client.query('grant create on schema public to crm_booking_reconnect_writer_owner');
  await client.query('set local role crm_booking_reconnect_writer_owner');
  await client.query(attemptStage);

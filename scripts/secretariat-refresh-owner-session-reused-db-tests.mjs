@@ -37,7 +37,7 @@ try {
  const gateStage=(await readFile('migrations/staged/studio_secretariat_booking_refresh_owner_session_gate.sql','utf8')).replace(" raise exception 'BOOKING_REFRESH_OWNER_SESSION_NOT_QUALIFIED' using errcode='42501';",'');
  await client.query(gateStage);
  const listStage=(await readFile('migrations/staged/studio_secretariat_booking_refresh_owner_list.sql','utf8')).replace(" raise exception 'BOOKING_REFRESH_OWNER_LIST_NOT_QUALIFIED' using errcode='42501';",'');
- const attemptStage=(await readFile('migrations/staged/studio_secretariat_booking_refresh_attempts.sql','utf8')).replace(" raise exception 'BOOKING_REFRESH_ATTEMPT_NOT_QUALIFIED' using errcode='42501';",'');
+ const attemptStage=(await readFile('migrations/staged/studio_secretariat_booking_refresh_attempts.sql','utf8'));
  await client.query('grant create on schema public to crm_booking_reconnect_writer_owner');
  await client.query('set local role crm_booking_reconnect_writer_owner');
  await client.query(attemptStage);

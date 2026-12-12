@@ -24,12 +24,12 @@ try {
  await client.query('set session authorization neondb_owner');
  async function stage(name,stop) {const s=await readFile('migrations/staged/studio_secretariat_booking_'+name+'.sql','utf8');if(stop)assert.equal(s.split(stop).length,2);await client.query(stop?s.replace(stop,'null;'):s);}
  await stage('reconnect_connection_rights');
- await stage('refresh_connection_read',"raise exception 'BOOKING_REFRESH_CONNECTION_NOT_QUALIFIED' using errcode='42501';");
+ await stage('refresh_connection_read');
  await stage('refresh_task_rights',"raise exception 'BOOKING_REFRESH_TASK_NOT_QUALIFIED' using errcode='42501';");
  await stage('reconnect_audit_rights');
  await stage('refresh_audit_rights',"raise exception 'BOOKING_REFRESH_AUDIT_NOT_QUALIFIED' using errcode='42501';");
  await client.query('grant create on schema public to crm_booking_reconnect_writer_owner');await client.query('set local role crm_booking_reconnect_writer_owner');
- await stage('refresh_attempts',"raise exception 'BOOKING_REFRESH_ATTEMPT_NOT_QUALIFIED' using errcode='42501';");
+ await stage('refresh_attempts');
  await stage('refresh_review_grants',"raise exception 'BOOKING_REFRESH_REVIEW_GRANT_NOT_QUALIFIED' using errcode='42501';");
  await stage('refresh_review_lock',"raise exception 'BOOKING_REFRESH_REVIEW_LOCK_NOT_QUALIFIED' using errcode='42501';");
  await client.query('savepoint request_member');await client.query('reset role');await client.query('reset session authorization');

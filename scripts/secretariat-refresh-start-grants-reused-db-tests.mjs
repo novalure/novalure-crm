@@ -14,12 +14,12 @@ try {
  await client.query('create role crm_booking_reconnect_writer_owner nologin noinherit nosuperuser nobypassrls nocreatedb nocreaterole noreplication');
  await client.query('grant crm_booking_reconnect_writer_owner to neondb_owner with admin false,inherit false,set true');
  await client.query('set session authorization neondb_owner');await client.query('grant create on schema public to crm_booking_reconnect_writer_owner');await client.query('set local role crm_booking_reconnect_writer_owner');
- async function stage(name,stop) {const s=await readFile('migrations/staged/studio_secretariat_booking_'+name+'.sql','utf8');assert.equal(s.split(stop).length,2);await client.query(s.replace(stop,'null;'));}
- await stage('refresh_attempts',"raise exception 'BOOKING_REFRESH_ATTEMPT_NOT_QUALIFIED' using errcode='42501';");
- await stage('refresh_start_grants',"raise exception 'BOOKING_REFRESH_START_GRANT_NOT_QUALIFIED' using errcode='42501';");
+ const stage=async name=>client.query(await readFile('migrations/staged/studio_secretariat_booking_'+name+'.sql','utf8'));
+ await stage('refresh_attempts');
+ await stage('refresh_start_grants');
  const g=randomUUID(),nonce=randomUUID(),w='8b8d996e-5b6a-4a9d-9a8e-0b91c6b89101';
- await client.query(`insert into public.crm_secretariat_booking_refresh_start_grants(id,workspace_id,principal_id,actor_user_id,organizer_id,connection_id,connection_revision,start_public_key,not_before,expires_at)
- values($1,$2,$3,$4,$5,$6,1,$7,clock_timestamp()-interval '1 minute',clock_timestamp()+interval '5 minutes')`,[g,w,randomUUID(),randomUUID(),randomUUID(),randomUUID(),'A'.repeat(59)]);
+ await client.query(`insert into public.crm_secretariat_booking_refresh_start_grants(id,workspace_id,principal_id,actor_user_id,organizer_id,connection_id,connection_revision,ciphertext_hash,start_public_key,not_before,expires_at)
+ values($1,$2,$3,$4,$5,$6,1,repeat('a',64),$7,clock_timestamp()-interval '1 minute',clock_timestamp()+interval '5 minutes')`,[g,w,randomUUID(),randomUUID(),randomUUID(),randomUUID(),'A'.repeat(59)]);
  await client.query('insert into public.crm_secretariat_booking_refresh_start_nonces(grant_id,nonce,request_hash,expires_at) values($1,$2,$3,clock_timestamp()+interval \'1 minute\')',[g,nonce,'a'.repeat(64)]);
  const denied=async(fn,code)=>{await client.query('savepoint deny');await assert.rejects(fn,e=>e.code===code);await client.query('rollback to savepoint deny');};
  await denied(()=>client.query('insert into public.crm_secretariat_booking_refresh_start_nonces(grant_id,nonce,request_hash,expires_at) values($1,$2,$3,clock_timestamp()+interval \'1 minute\')',[g,nonce,'a'.repeat(64)]),'23505');

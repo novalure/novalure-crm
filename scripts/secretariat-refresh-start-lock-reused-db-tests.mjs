@@ -15,16 +15,16 @@ try {
  const f=(await client.query(`select c.workspace_id,c.user_id owner_id,c.id connection_id,c.revision from public.booking_calendar_connections c
   where c.workspace_id='8b8d996e-5b6a-4a9d-9a8e-0b91c6b89101'::uuid and c.provider='microsoft' and c.status='connected' limit 1`)).rows[0];assert.ok(f);
  const principal=randomUUID(),actor=randomUUID(),grant=randomUUID(),key=generateKeyPairSync('ed25519').publicKey.export({type:'spki',format:'der'}).toString('base64url');
- await client.query('begin');await client.query('create role crm_booking_reconnect_writer_owner nologin noinherit nosuperuser nobypassrls nocreatedb nocreaterole noreplication');
+ await client.query('begin');await client.query("update booking_calendar_connections set encrypted_tokens='synthetic-inert-test-value' where id=$1",[f.connection_id]);await client.query('create role crm_booking_reconnect_writer_owner nologin noinherit nosuperuser nobypassrls nocreatedb nocreaterole noreplication');
  await client.query('grant crm_booking_reconnect_writer_owner to neondb_owner with admin false,inherit false,set true');await client.query('set session authorization neondb_owner');
  async function stage(n,stop){const s=await readFile('migrations/staged/studio_secretariat_booking_'+n+'.sql','utf8');if(stop)assert.equal(s.split(stop).length,2);await client.query(stop?s.replace(stop,'null;'):s);}
- await stage('reconnect_connection_rights');await stage('refresh_connection_read',"raise exception 'BOOKING_REFRESH_CONNECTION_NOT_QUALIFIED' using errcode='42501';");
+ await stage('reconnect_connection_rights');await stage('refresh_connection_read');
  await client.query('grant create on schema public to crm_booking_reconnect_writer_owner');await client.query('set local role crm_booking_reconnect_writer_owner');
- await stage('refresh_attempts',"raise exception 'BOOKING_REFRESH_ATTEMPT_NOT_QUALIFIED' using errcode='42501';");
- await stage('refresh_start_grants',"raise exception 'BOOKING_REFRESH_START_GRANT_NOT_QUALIFIED' using errcode='42501';");
- await stage('refresh_start_lock',"raise exception 'BOOKING_REFRESH_START_LOCK_NOT_QUALIFIED' using errcode='42501';");
- await client.query(`insert into public.crm_secretariat_booking_refresh_start_grants(id,workspace_id,principal_id,actor_user_id,organizer_id,connection_id,connection_revision,start_public_key,not_before,expires_at)
- values($1,$2,$3,$4,$5,$6,$7,$8,clock_timestamp()-interval '1 minute',clock_timestamp()+interval '5 minutes')`,[grant,f.workspace_id,principal,actor,f.owner_id,f.connection_id,f.revision,key]);
+ await stage('refresh_attempts');
+ await stage('refresh_start_grants');
+ await stage('refresh_start_lock');
+ await client.query(`insert into public.crm_secretariat_booking_refresh_start_grants(id,workspace_id,principal_id,actor_user_id,organizer_id,connection_id,connection_revision,ciphertext_hash,start_public_key,not_before,expires_at)
+ values($1,$2,$3,$4,$5,$6,$7,encode(public.digest(convert_to('synthetic-inert-test-value','UTF8'),'sha256'),'hex'),$8,clock_timestamp()-interval '1 minute',clock_timestamp()+interval '5 minutes')`,[grant,f.workspace_id,principal,actor,f.owner_id,f.connection_id,f.revision,key]);
  await client.query('grant execute on function public.crm_booking_refresh_start_lock(uuid,uuid,uuid,bigint,bigint) to novalure_secretariat_booking_executor');
  await client.query('reset role');await client.query('reset session authorization');await client.query('set session authorization novalure_secretariat_booking_executor');
  await client.query("select set_config('app.tenant_id',$1,true),set_config('app.actor_id',$2,true)",[f.workspace_id,actor]);

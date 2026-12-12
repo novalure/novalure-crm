@@ -33,7 +33,7 @@ try {
    await client.query('rollback to savepoint connection_tamper');
  }
  await client.query(stage);
- const refreshStage=(await readFile('migrations/staged/studio_secretariat_booking_refresh_connection_read.sql','utf8')).replace(" raise exception 'BOOKING_REFRESH_CONNECTION_NOT_QUALIFIED' using errcode='42501';",'');
+ const refreshStage=(await readFile('migrations/staged/studio_secretariat_booking_refresh_connection_read.sql','utf8'));
  await client.query(refreshStage);
  await client.query('create policy synthetic_public_refresh on public.booking_calendar_connections for all to public using(true) with check(true)');
  const rights=(await client.query(`select has_table_privilege('crm_booking_reconnect_writer_owner','public.booking_calendar_connections','SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') table_access,

@@ -21,8 +21,7 @@ try {
  await client.query('set session authorization neondb_owner');await client.query('grant create on schema public to crm_booking_reconnect_writer_owner');
  await client.query('set local role crm_booking_reconnect_writer_owner');
  const source=await readFile('migrations/staged/studio_secretariat_booking_refresh_attempts.sql','utf8');
- const stop="raise exception 'BOOKING_REFRESH_ATTEMPT_NOT_QUALIFIED' using errcode='42501';";
- assert.equal(source.split(stop).length,2);await client.query(source.replace(stop,'null;'));
+ await client.query(source);
  const workspace='8b8d996e-5b6a-4a9d-9a8e-0b91c6b89101',actor=randomUUID(),connection=randomUUID(),first=randomUUID(),reviewTask=randomUUID();
  const insert=async(id,conn=connection,lease="interval '5 minutes'")=>client.query(`insert into public.crm_secretariat_booking_refresh_attempts
    (id,workspace_id,organizer_id,connection_id,connection_revision,start_grant_id,start_principal_id,source_ciphertext_hash,lease_until)
