@@ -16,6 +16,7 @@ import { createBookingTravelChecker, travelAppointments, TravelCheckError, type 
 import { bookingCalendarInvitation, normalizeBookingRecipient, syncBookingMessages } from "./messages";
 import { resolveBookingPropertyLocation } from "./property-locations";
 import { authorizeSecretariatInvitationEffect, claimSecretariatInvitationAttempt } from "./secretariat-booking-effect";
+import { bindInvitationDispatch, type SignedDispatchAuthorization } from "./secretariat-executor-transaction";
 import { matchesSecretariatGraphBooking } from "./secretariat-graph-facts";
 export type BookingServiceOptions = TenantTransactionOptions & {
   providerFactory?: BookingProviderFactory; now?:()=>number;
@@ -26,6 +27,7 @@ export type BookingServiceOptions = TenantTransactionOptions & {
   /** Future trusted host only. Reference alone gives no authority; DB must verify it. */
   secretariatPilotSessionId?:string;
   secretariatRefreshAuthorization?:SignedBookingRefresh;
+  secretariatDispatchAuthorization?:SignedDispatchAuthorization;
 };
 const clock=(options:BookingServiceOptions)=>options.now?.()??Date.now();
 const scope=(session:AppSession)=>({workspaceId:session.workspaceId,actorId:session.userId});
@@ -63,10 +65,14 @@ async function adapter(session:AppSession,provider:BookingProviderName,options:B
   const providerOptions:BookingProviderOptions={pool:options.pool,statementTimeoutMs:options.statementTimeoutMs,
     ...(pilotSessionId!==undefined?{requireSecretariatInvitation:true}:{}),
     withInvitationWrite:async(effect,write)=>{
-      if(pilotSessionId!==undefined)await withBookingTransaction(session,async(tx,fresh)=>{
+      if(pilotSessionId!==undefined){
+        if(!options.secretariatDispatchAuthorization || !effect.graphFacts)throw new BookingError("SECRETARIAT_DISPATCH_PROOF_REQUIRED",403);
+        await withBookingTransaction(session,async(tx,fresh)=>{
         await options.authorize?.(tx,fresh);
         await claimSecretariatInvitationAttempt(tx,pilotSessionId,effect);
-      },options);
+        },options);
+        await bindInvitationDispatch(options.secretariatDispatchAuthorization,pilotSessionId,effect.bookingId,effect.operationId,effect.graphFacts);
+      }
       return withBookingTransaction(session,async(tx,fresh)=>{
       await bookingResourceLock(tx,fresh);
       try {

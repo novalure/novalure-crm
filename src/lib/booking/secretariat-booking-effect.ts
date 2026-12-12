@@ -1,6 +1,6 @@
 import "server-only";
 import { createHash } from "node:crypto";
-import { assertCrmUuid, type TenantTransaction } from "@/lib/crm-command";
+import { crmPayloadDigest, assertCrmUuid, type TenantTransaction } from "@/lib/crm-command";
 import { BookingError } from "./types";
 import { normalizeBookingRecipient } from "./messages";
 import type { BookingInvitationEffect } from "./providers";
@@ -30,11 +30,12 @@ function invitationDigest(sessionId:string,effect:BookingInvitationEffect) {
 
 export async function authorizeSecretariatInvitationEffect(tx: TenantTransaction, sessionId: string, effect: BookingInvitationEffect): Promise<void> {
   const digest=invitationDigest(sessionId,effect);
+  if(!effect.graphFacts)throw new BookingError("SECRETARIAT_GRAPH_REQUIRED",403);
   let checked: { allowed: boolean } | null;
   try {
     checked = await tx.queryOne<{ allowed: boolean }>(
-      "select public.crm_secretariat_booking_check_effect($1::uuid,$2::uuid,$3::uuid,$4::text) as allowed",
-      [sessionId, effect.bookingId, effect.operationId, digest]);
+      "select public.crm_secretariat_booking_check_effect($1::uuid,$2::uuid,$3::uuid,$4::text,$5::text) as allowed",
+      [sessionId, effect.bookingId, effect.operationId, digest,crmPayloadDigest(effect.graphFacts)]);
   } catch { throw new BookingError("SECRETARIAT_BOOKING_AUTHORIZATION_UNAVAILABLE", 503); }
   if (checked?.allowed !== true) throw new BookingError("SECRETARIAT_BOOKING_DENIED", 403);
 }

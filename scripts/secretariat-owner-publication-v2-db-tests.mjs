@@ -591,7 +591,9 @@ try {
   const effectSignature='public.crm_secretariat_booking_check_effect(uuid,uuid,uuid,text)';
   if (!(await client.query('select to_regprocedure($1) is null missing',[effectSignature])).rows[0].missing)
     await client.query('alter function '+effectSignature+' rename to synthetic_previous_effect_check');
+  await client.query(await stage('dispatch_receipt'));
   await client.query(await stage('effect_preflight'));
+  await client.query('grant execute on function public.crm_secretariat_bind_dispatch(uuid,uuid,text,uuid,uuid,uuid,uuid,text,text) to novalure_secretariat_booking_executor');
 
   await client.query('grant execute on function public.crm_secretariat_booking_executor_claim_confirm(uuid,uuid,text,uuid,uuid,uuid,text,text,text) to novalure_secretariat_booking_executor');
   await client.query('reset role');await client.query('reset session authorization');
@@ -653,6 +655,23 @@ try {
     };
     const adapter=createBookingProviderWithAccess(scope,access,{requireSecretariatInvitation:true,withInvitationWrite:async(effect,send)=>{
       if(!await attempt(channel,effect.bookingId,effect.operationId,effect.graphFacts.recipientHash))throw Error('fixture dispatch refused');
+      const {crmPayloadDigest}=await import('../src/lib/crm-command.ts');
+      const graphHash=crmPayloadDigest(effect.graphFacts);
+      const finalCheck=async(hash)=>(await client.query('select public.crm_secretariat_booking_check_effect($1,$2,$3,$4,$5) ok',
+        [channel,bookingId,operation,recipientDigest,hash])).rows[0].ok;
+      assert.equal(await finalCheck(graphHash),false);
+      await client.query('reset session authorization');
+      const fresh=await confirmationNonce();
+      const requestHash=createHash('sha256').update(confirmRequest).digest('hex');
+      const bind=async()=>client.query('select public.crm_secretariat_bind_dispatch($1,$2,$3,$4,$5,$6,$7,$8,$9) ok',
+        [principal,grant,result.decisionHash,channel,bookingId,operation,fresh[4],graphHash,requestHash]);
+      assert.equal((await bind()).rows[0].ok,true);
+      assert.equal((await bind()).rows[0].ok,false);
+      await client.query('reset session authorization');
+      await client.query('set session authorization novalure_app');
+      await client.query("select set_config('app.actor_id',$1,true)",[g.organizer_id]);
+      assert.equal(await finalCheck(hex()),false);
+      assert.equal(await finalCheck(graphHash),true,'final booking transaction must see the exact executor receipt');
       return send();
     }});
     const write={bookingId,operationId:operation,title:g.event_title,startsAt:iso(g.selected_start),endsAt:iso(g.selected_end),
@@ -664,9 +683,7 @@ try {
     globalThis.fetch=network;
     for(const [key,value] of Object.entries(prior)){if(value===undefined)delete process.env[key];else process.env[key]=value;}
   }
-  assert.equal((await client.query('select public.crm_secretariat_booking_check_effect($1,$2,$3,$4) permitted',
-    [channel,bookingId,operation,recipientDigest])).rows[0].permitted,false);
-  console.log('The real booking login executed the final effect check; the cross-context provider fence remains closed.');
+  console.log('Executor receipt and final booking-role check verified; one simulated POST, zero replay writes.');
   await client.query('reset session authorization');
   await client.query('set session authorization neondb_owner');
   const dependency=(await client.query("select to_regprocedure('public.crm_booking_refresh_open_gate(uuid,uuid,uuid,bigint)') is not null installed")).rows[0];

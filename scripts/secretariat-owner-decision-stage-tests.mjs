@@ -52,14 +52,14 @@ test("claim cannot convert an earlier transaction or malformed action into an ef
   assert.doesNotMatch(claim, /grant\s+execute/i);
 });
 
-test("invitation effect preflight checks actual identifiers but remains closed", () => {
+test("invitation effect requires a receipt for the exact operation and payload", () => {
   for (const required of ["r.operation_id=p_operation", "r.operation_kind='create'", "r.state='processing'",
     "held.client_key=a.hold_key", "confirmation.client_key=p_booking", "target.id=a.target_contact_id",
-    "r.recipient_name=''", "p_recipient_hash", "for share of a,d,b,s,held,confirmation,r,target"])
+    "receipt.graph_hash=p_graph_hash", "p_recipient_hash", "for share of a,d,b,s,held,confirmation,r,target"])
     assert.ok(effect.includes(required), `missing ${required}`);
   const body = effect.slice(effect.indexOf("create function public.crm_secretariat_booking_check_effect("), effect.indexOf("end $fn$;"));
   assert.doesNotMatch(body, /\breturn\s+true\s*;/i);
-  assert.match(effect, /revoke all on function public\.crm_secretariat_booking_check_effect\(uuid,uuid,uuid,text\) from public,novalure_app,novalure_tenant_app/);
+  assert.match(effect, /revoke all on function public\.crm_secretariat_booking_check_effect\(uuid,uuid,uuid,text,text\) from public,novalure_app,novalure_tenant_app/);
 });
 
 test("claim binding is one per nonce and existing operation, with explicit replay", () => {

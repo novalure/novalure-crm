@@ -1,4 +1,5 @@
 import "server-only";
+import type { SecretariatGraphFacts } from "./secretariat-graph-facts";
 import { createHash } from "node:crypto";
 import { Pool, type PoolClient } from "@neondatabase/serverless";
 import { getCrmMachineBearer, verifyCrmMachineToken, type CrmMachineAuthOptions } from "@/lib/crm-machine-auth";
@@ -36,6 +37,7 @@ const transactions=new WeakMap<SecretariatExecutorTransaction,PrivateTransaction
 const sessionStatusMethod:unique symbol=Symbol("secretariat-session-status");
 const sessionIssueMethod:unique symbol=Symbol("secretariat-session-issue");
 const sessionReviewMethod:unique symbol=Symbol("secretariat-session-review");
+const dispatchReceiptMethod:unique symbol=Symbol("secretariat-dispatch-receipt");
 const operationClaimMethod:unique symbol=Symbol("secretariat-operation-claim");
 let cached:Pool|null=null, cachedUrl="";
 const unavailable=():never=>{throw new Error("SECRETARIAT_EXECUTOR_UNAVAILABLE");};
@@ -90,6 +92,10 @@ const roleCheck=`select (
       coalesce(to_regprocedure('public.crm_secretariat_booking_executor_issue_session(uuid,uuid,text,uuid,text,uuid,uuid,text,text)')::oid,0),
       coalesce(to_regprocedure('public.crm_secretariat_session_review_lock(uuid,uuid,uuid,text,uuid,uuid)')::oid,0),
       coalesce(to_regprocedure('public.crm_secretariat_session_review_request(uuid,uuid,uuid,text,uuid,uuid,uuid,bigint,text)')::oid,0),
+      coalesce(to_regprocedure('public.crm_secretariat_bind_dispatch(uuid,uuid,text,uuid,uuid,uuid,uuid,text,text)')::oid,0),
+      coalesce(to_regprocedure('public.crm_secretariat_booking_executor_claim_confirm(uuid,uuid,text,uuid,uuid,uuid,text,text,text)')::oid,0),
+      coalesce(to_regprocedure('public.crm_booking_refresh_start_lock(uuid,uuid,uuid,bigint,bigint)')::oid,0),
+      coalesce(to_regprocedure('public.crm_booking_refresh_start(uuid,uuid,uuid,uuid,bigint,uuid,bigint,text,text)')::oid,0),
       coalesce(to_regprocedure('public.crm_secretariat_booking_executor_claim_hold(uuid,uuid,text,uuid,uuid,text,text)')::oid,0)))))
  ) as safe from pg_roles r where r.rolname=current_user`;
 
@@ -260,6 +266,20 @@ export async function bindSecretariatExecutorWorkload(tx:SecretariatExecutorTran
     return Object.freeze({candidate,decisionHash,
       async verifyAndConsume(proof:string,signature:string,dispatch:unknown){
         return (await verifyAndConsume(proof,signature,dispatch))?.dispatch??null;
+      },
+      async [dispatchReceiptMethod](proof:string,signature:string,raw:unknown,bookingId:string,operationId:string,facts:SecretariatGraphFacts){
+        const verified=await verifyAndConsume(proof,signature,raw);
+        if(!verified || verified.dispatch.action!=="confirm" || verified.dispatch.body.bookingId!==bookingId ||
+          facts.recipientHash!==candidate.testRecipientDigest || facts.recipientName!=="" || facts.organizerId!==candidate.organizerId ||
+          facts.subject!==candidate.eventTitle || facts.start!==candidate.selectedStart || facts.end!==candidate.selectedEnd ||
+          facts.connectionId!==candidate.connectionId || facts.connectionRevision!==candidate.connectionRevision || facts.calendarId!==candidate.calendarId ||
+          facts.operationId!==operationId || facts.bookingMarker!==candidate.workspaceId+":"+bookingId ||
+          facts.attendeeCount!==1 || facts.location!=="" || facts.timeZone!=="UTC" ||
+          facts.isOnlineMeeting!==true || facts.onlineMeetingProvider!=="teamsForBusiness")return unavailable();
+        const result=await state.queryRows<{bound:boolean}>(
+          "select public.crm_secretariat_bind_dispatch($1,$2,$3,$4,$5,$6,$7,$8,$9) as bound",
+          [principal.principal_id,candidate.grantId,decisionHash,sessionId,bookingId,operationId,verified.nonce,crmPayloadDigest(facts),crmPayloadDigest(verified.dispatch)]);
+        if(result.length!==1||result[0]?.bound!==true)return unavailable();
       },
       async [operationClaimMethod](proof:string,signature:string,rawOperation:unknown){
         const verified=await verifyAndConsume(proof,signature,rawOperation);
@@ -485,6 +505,21 @@ export async function claimSecretariatBookingConfirmation(input:{request:Request
   const confirmation=snapshotSecretariatBookingDispatch(input.confirmation);
   if(confirmation.action!=="confirm")return unavailable();
   return claimBookingOperation(input,confirmation,test);
+}
+
+export type SignedDispatchAuthorization=Parameters<typeof claimSecretariatBookingConfirmation>[0];
+
+export async function bindInvitationDispatch(input:SignedDispatchAuthorization,sessionId:string,bookingId:string,operationId:string,
+  facts:SecretariatGraphFacts,test?:Parameters<typeof withSecretariatExecutorTransaction>[1]):Promise<void> {
+  if(input.sessionId!==sessionId || !uuid.test(bookingId) || !uuid.test(operationId))return unavailable();
+  const candidate=parseSecretariatTestDecision(input.candidate),dispatch=snapshotSecretariatBookingDispatch(input.confirmation);
+  const proof=input.proof,signature=input.signature,request={headers:new Headers(input.request.headers)};
+  const snapshot=Object.freeze({...facts});
+  await withSecretariatExecutorTransaction(async tx=>{
+    const bound=await bindSecretariatExecutorWorkload(tx,request,candidate,sessionId);
+    const internal=bound as typeof bound & {[dispatchReceiptMethod](proof:string,signature:string,raw:unknown,bookingId:string,operationId:string,facts:SecretariatGraphFacts):Promise<void>};
+    await internal[dispatchReceiptMethod](proof,signature,dispatch,bookingId,operationId,snapshot);
+  },test);
 }
 
 async function claimBookingOperation(input:{request:Request;candidate:unknown;sessionId:string;proof:string;signature:string},

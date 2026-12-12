@@ -6,6 +6,9 @@ import { getTrustedAppOrigin } from "@/lib/auth/app-origin";
 import { CrmCommandError, crmPayloadDigest, type TenantTransaction } from "@/lib/crm-command";
 import { BookingError, type BookingKind, type BookingProviderName, type BookingRecord } from "./types";
 import { bookingAudit, bookingColumns, readBooking, withBookingTransaction } from "./repository";
+import { claimSecretariatBookingConfirmation, type SignedDispatchAuthorization } from "./secretariat-executor-transaction";
+import { parseSecretariatTestDecision } from "./secretariat-decision-contract";
+import { snapshotSecretariatBookingDispatch } from "./secretariat-booking-payload";
 import { cancelBooking, confirmBooking, createBookingHold, getBookingAvailability, getBookingStatus, rescheduleBooking, type BookingServiceOptions } from "./service";
 import { bookingBootstrapRows, lookupBookingPublication, publicBookingPublication, publicationUuid, serverBookingSession, type StoredBookingPublication, type PreparedBookingPublication } from "./publication";
 import { readBookingSetup } from "./configuration";
@@ -13,7 +16,7 @@ import { bookingChannels, type BookingChannel, type PublicBookingRecord } from "
 
 export type BookingChannelRelation = { source: "studio_handoff" | "external_chat" | "machine" | "form_submission"; sourceId: string; leadId?: string; contactId?: string };
 export type TrustedBookingBinding = { expectedChannel: "chat" | "voice" | "form"; expectedWorkspaceId: string; expectedPublicId: string; expectedBindingId: string; expectedTypeIds: string[] };
-export type BookingChannelOptions = BookingServiceOptions & { trustedBinding?: TrustedBookingBinding; studioHoldPhone?: string; studioHoldPhoneChange?: StudioHoldPhoneChange; studioConfirmAuthorize?: () => Promise<void>; preparedPublication?: PreparedBookingPublication; findNextAvailability?: boolean };
+export type BookingChannelOptions = BookingServiceOptions & { secretariatClaimAuthorization?:SignedDispatchAuthorization; trustedBinding?: TrustedBookingBinding; studioHoldPhone?: string; studioHoldPhoneChange?: StudioHoldPhoneChange; studioConfirmAuthorize?: () => Promise<void>; preparedPublication?: PreparedBookingPublication; findNextAvailability?: boolean };
 type SessionInput = { publicId: string; channel: BookingChannel; typeId: string; language: "de" | "en" };
 // The reserved database value is loadable only so the dispatcher can deny it.
 // It is intentionally not accepted by BookingChannelRelation/validateRelation.
@@ -135,10 +138,34 @@ async function claim(session:ChannelSession,action:Exclude<BookingChannelAction,
 }
 export async function dispatchBookingChannelAction(token:string,action:BookingChannelAction,raw:unknown,request:Request,options:BookingChannelOptions={}){
   const session=await loadSession(token,request,options);const body=raw;
-  // Reserved pilot sessions have no action- and payload-bound authority yet.
-  // Deny before availability, status/reconciliation, or an operation claim;
-  // an injected options.authorize callback cannot enable this path.
-  if(session.relation.source==="secretariat_pilot")throw new BookingError("SECRETARIAT_BOOKING_DISABLED",403);
+  if(session.relation.source==="secretariat_pilot"){
+    const claim=options.secretariatClaimAuthorization,dispatch=options.secretariatDispatchAuthorization;
+    if(action!=="confirm" || !claim || !dispatch || claim.sessionId!==session.id || dispatch.sessionId!==session.id ||
+      !session.bindingId || session.relation.sourceId!==session.bindingId)throw new BookingError("SECRETARIAT_BOOKING_DISABLED",403);
+    const candidate=parseSecretariatTestDecision(claim.candidate),expected=snapshotSecretariatBookingDispatch({action,body});
+    const dispatchAuthorization={...dispatch,candidate:parseSecretariatTestDecision(dispatch.candidate),
+      confirmation:snapshotSecretariatBookingDispatch(dispatch.confirmation),request:new Request(dispatch.request.url,{headers:new Headers(dispatch.request.headers)})};
+    if(expected.action!=="confirm" || candidate.grantId!==session.bindingId || candidate.workspaceId!==session.workspaceId ||
+      candidate.organizerId!==session.organizerId || candidate.appointmentTypeId!==session.assignmentId ||
+      crmPayloadDigest(candidate)!==crmPayloadDigest(dispatchAuthorization.candidate) ||
+      crmPayloadDigest(expected)!==crmPayloadDigest(snapshotSecretariatBookingDispatch(claim.confirmation)) ||
+      crmPayloadDigest(expected)!==crmPayloadDigest(dispatchAuthorization.confirmation) ||
+      claim.proof===dispatch.proof)throw new BookingError("SECRETARIAT_BOOKING_DENIED",403);
+    const claimed=await claimSecretariatBookingConfirmation({...claim,confirmation:expected});
+    const owner=actor(session),bookingId=expected.body.bookingId;
+    if(claimed.status==="EXISTING"){
+      if(claimed.bookingId!==bookingId)throw new BookingError("SECRETARIAT_BOOKING_DENIED",403);
+      const existing=await withBookingTransaction(owner,(tx,fresh)=>readBooking(tx,fresh,bookingId),options);
+      return {booking:publicRecord(existing,session)};
+    }
+    const row=await confirmBooking(owner,bookingId,{...options,secretariatPilotSessionId:session.id,secretariatDispatchAuthorization:dispatchAuthorization});
+    if(row.state==="confirmed")await withBookingTransaction(owner,async tx=>{
+      const result=await tx.queryOne("update booking_channel_operations set state='succeeded',updated_at=now() where id=$1 and session_id=$2 and booking_id=$3 and action='confirm' and state='attempting' returning id",
+        [claimed.operationId,session.id,bookingId]);
+      if(!result)throw new BookingError("BOOKING_CHANNEL_UNAVAILABLE",503);
+    },options);
+    return {booking:publicRecord(row,session)};
+  }
   const coreOptions:BookingChannelOptions={...options,authorize:async(tx,fresh)=>{
     await tx.query("select pg_advisory_xact_lock_shared(hashtextextended($1,0))",[`booking-workspace:${session.workspaceId}`]);
     const allowed=await tx.queryOne<{allowed:boolean}>("select booking_channel_authorize_session($1) as allowed",[session.id]);
