@@ -19,7 +19,7 @@ if(side==="crm"){
   payloadHash=crmPayloadDigest(payload.snapshotSecretariatBookingDispatch(fixture.payload));
 }else if(side==="evelyn"){
   const root=process.env.SECRETARIAT_EVELYN_REFERENCE_ROOT;if(!root)throw new Error("REFERENCE_ROOT_REQUIRED");
-  const module=await import(pathToFileURL(join(root,"src/business-pipelines/website-sales-runtime.ts")).href);
+  const salesRuntime=await import(pathToFileURL(join(root,"src/business-pipelines/website-sales-runtime.ts")).href);
   const pilot=process.env.SECRETARIAT_EVELYN_PILOT_ROOT;if(!pilot)throw new Error("PILOT_ROOT_REQUIRED");
   const sender=await import(pathToFileURL(join(pilot,"src/production/secretariat-session-attempt.ts")).href);
   const crm=await import("../src/lib/booking/secretariat-session-contract");
@@ -31,15 +31,15 @@ if(side==="crm"){
   try {
     const token=attempt.tokenForAuthenticatedSender();
     assert.equal(hash(token),attempt.issue.body.tokenHash);
-    assert.deepEqual(crm.secretariatSessionRequestBytes(attempt.issue),Buffer.from(module.canonicalWebsiteSalesRequest(attempt.issue),"utf8"));
-    assert.deepEqual(crm.secretariatSessionRequestBytes(attempt.status),Buffer.from(module.canonicalWebsiteSalesRequest(attempt.status),"utf8"));
+    assert.deepEqual(crm.secretariatSessionRequestBytes(attempt.issue),Buffer.from(salesRuntime.canonicalWebsiteSalesRequest(attempt.issue),"utf8"));
+    assert.deepEqual(crm.secretariatSessionRequestBytes(attempt.status),Buffer.from(salesRuntime.canonicalWebsiteSalesRequest(attempt.status),"utf8"));
     const recovery=sender.secretariatSessionReviewRequest(binding,"00000000-0000-4000-8000-000000000005");
-    assert.deepEqual(review.secretariatSessionReviewBytes(recovery),Buffer.from(module.canonicalWebsiteSalesRequest(recovery),"utf8"));
+    assert.deepEqual(review.secretariatSessionReviewBytes(recovery),Buffer.from(salesRuntime.canonicalWebsiteSalesRequest(recovery),"utf8"));
     assert.equal(JSON.stringify(attempt).includes(token),false);
   } finally {attempt.dispose();}
-  sessionBytes=Buffer.from(module.canonicalWebsiteSalesRequest(fixture.session),"utf8");
-  decisionBytes=Buffer.from(module.canonicalWebsiteSalesRequest(fixture.decision),"utf8");
-  payloadHash=module.websiteSalesRequestDigest(fixture.payload);
+  sessionBytes=Buffer.from(salesRuntime.canonicalWebsiteSalesRequest(fixture.session),"utf8");
+  decisionBytes=Buffer.from(salesRuntime.canonicalWebsiteSalesRequest(fixture.decision),"utf8");
+  payloadHash=salesRuntime.websiteSalesRequestDigest(fixture.payload);
 }else throw new Error("INVALID_SIDE");
 // Diagnostic simulation only: explicit ICU collators are not a claim about
 // any deployed runtime's default locale.

@@ -27,10 +27,6 @@ try {
   started = true;
   client = new Client(options); concurrent = new Client(options);
   await client.connect(); await concurrent.connect();
-  const baseline = (await client.query(`select jsonb_agg(jsonb_build_array(c.relname,c.relowner,c.relrowsecurity,c.relforcerowsecurity,c.relacl) order by c.relname) profile
-    from pg_class c where c.oid in ('public.workspace_users'::regclass,'public.auth_identities'::regclass,'public.workspace_module_settings'::regclass,
-      'public.booking_publications'::regclass,'public.booking_publication_assignments'::regclass,'public.booking_calendar_connections'::regclass,
-      'public.booking_channel_sessions'::regclass,'public.booking_channel_rate_buckets'::regclass)`)).rows[0].profile;
   const existingFunctions = (await client.query(`select p.oid::text oid,p.proowner::text owner,p.proacl::text acl from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' order by p.oid`)).rows;
   assert.equal((await client.query("select to_regprocedure('public.crm_secretariat_booking_organizer_gate(uuid,uuid,text,uuid)') is null missing")).rows[0].missing,true,"gate must not preexist");
   await client.query("begin");

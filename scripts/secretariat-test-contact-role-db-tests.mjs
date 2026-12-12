@@ -15,7 +15,6 @@ const pgCtl = require("@embedded-postgres/windows-x64").pg_ctl;
 const directory = path.resolve(".npm-cache/qa/sales-pg-Yq1OVO");
 const port = 15439;
 const options = { host: "127.0.0.1", port, user: "qa_admin", database: "neondb", connectionTimeoutMillis: 4000 };
-const sql = name => readFile(`migrations/staged/studio_secretariat_booking_organizer_${name}.sql`, "utf8");
 const stage = name => readFile(`migrations/staged/studio_secretariat_booking_${name}.sql`, "utf8");
 const command = args => execFileSync(pgCtl, args, { stdio: "ignore", windowsHide: true });
 const hex = () => createHash("sha256").update(randomUUID()).digest("hex");
@@ -26,12 +25,6 @@ try {
   started = true;
   client = new Client(options); concurrent = new Client(options);
   await client.connect(); await concurrent.connect();
-  const baseline = (await client.query(`select jsonb_agg(jsonb_build_array(c.relname,c.relowner,c.relrowsecurity,c.relforcerowsecurity,c.relacl,
-      (select jsonb_agg(jsonb_build_array(a.attname,a.attacl) order by a.attnum) from pg_attribute a where a.attrelid=c.oid and a.attnum>0 and not a.attisdropped)) order by c.relname) profile
-    from pg_class c where c.oid in ('public.workspace_users'::regclass,'public.auth_identities'::regclass,'public.workspace_module_settings'::regclass,
-      'public.booking_publications'::regclass,'public.booking_publication_assignments'::regclass,'public.booking_calendar_connections'::regclass,
-      'public.booking_channel_sessions'::regclass,'public.booking_channel_rate_buckets'::regclass)`)).rows[0].profile;
-  const existingFunctions = (await client.query(`select p.oid::text oid,p.proowner::text owner,p.proacl::text acl from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' order by p.oid`)).rows;
   assert.equal((await client.query("select to_regprocedure('public.crm_secretariat_booking_organizer_gate(uuid,uuid,text,uuid)') is null missing")).rows[0].missing,true,"gate must not preexist");
   await client.query("begin");
   // This older retained fixture predates the current staged column. Add only
@@ -58,7 +51,7 @@ try {
     join workspace_module_settings m on m.workspace_id=u.workspace_id and m.module_key='calendar' and m.enabled
     where u.product_role='platform_admin' and g.appointment_kind='teams' limit 1`)).rows[0];
   assert.ok(original, "Synthetic predecessor fixture required");
-  const principal = randomUUID(), delegation = randomUUID(), source = randomUUID(), grant = randomUUID(), decision = randomUUID(), rateHash=hex();
+  const principal = randomUUID(), delegation = randomUUID(), source = randomUUID(), grant = randomUUID(), decision = randomUUID();
   // The predecessor is expired and immutable. Rotate it transactionally, and
   // insert a fresh synthetic chain without disabling protection triggers.
   await client.query("update crm_studio_service_principals set revoked_at=clock_timestamp() where id=$1 and revoked_at is null", [original.principal_id]);
@@ -82,10 +75,6 @@ try {
     from public.crm_secretariat_booking_owner_decisions d where d.grant_id=$1`,[original.grant_id,serviceGrant,serviceDecision]);
   // Only test function identifiers are changed because the retained fixture
   // already has V1 functions. No existing function or production role changes.
-  const makeTestFunction=(source,name,replacement)=>{
-    const begin=source.indexOf(`create function public.${name}(`),end=source.indexOf('end $fn$;',begin);
-    assert.ok(begin>=0&&end>begin);return source.slice(begin,end+'end $fn$;'.length).replaceAll(name,replacement);
-  };
   const owner=(await client.query(`select u.id,i.id identity_id from workspace_users u join auth_identities i on i.id=u.auth_identity_id
     where u.workspace_id=$1 and u.role='owner' and u.status='active' and i.identity_purpose='human' and i.credential_state='active' limit 1`,[original.workspace_id])).rows[0];
   assert.ok(owner,'synthetic human Owner required');

@@ -15,15 +15,12 @@ const run=args=>execFileSync(pgCtl,args,{stdio:"ignore",windowsHide:true});
 const stage=name=>readFile(`migrations/staged/studio_secretariat_progress_${name}.sql`,"utf8");
 const hash=()=>createHash("sha256").update(randomUUID()).digest("hex");
 const key=()=>generateKeyPairSync("ed25519").publicKey.export({type:"spki",format:"der"}).toString("base64url");
-let started=false,client,blocker;
+let started=false,client;
 try {
  run(["-D",dir,"-l",path.join(dir,"postgres.log"),"-o",`-h 127.0.0.1 -p ${port}`,"-t","15","-w","start"]);started=true;
  client=new Client({host:"127.0.0.1",port,user:"qa_admin",database:"neondb",connectionTimeoutMillis:4000});await client.connect();
  const activation=(await client.query("select database_project,database_branch from public.crm_studio_source_activation")).rows[0];
  assert.equal((await client.query("select to_regrole('crm_secretariat_progress_owner') is null missing")).rows[0].missing,true);
- const baseline=(await client.query(`select p.oid::text oid,p.proowner::text owner,p.proacl::text acl from pg_proc p
-   where p.oid=any(array['public.crm_lock_active_member(uuid,uuid)'::regprocedure,'public.crm_lock_active_session(uuid,uuid)'::regprocedure,
-    'public.crm_lock_project_access(uuid,uuid,boolean)'::regprocedure,'public.crm_lock_studio_service_source_grant(uuid,uuid,text,text)'::regprocedure]::oid[]) order by p.oid`)).rows;
  await client.query("begin");
  const digestColumn=(await client.query("select exists(select 1 from pg_attribute where attrelid='public.crm_secretariat_booking_pilot_grants'::regclass and attname='test_recipient_digest' and not attisdropped) present")).rows[0].present;
  if(!digestColumn)await client.query("alter table public.crm_secretariat_booking_pilot_grants add column test_recipient_digest text not null default repeat('0',64)");

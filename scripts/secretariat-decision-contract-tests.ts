@@ -35,9 +35,10 @@ test("the decision digest changes for selected material references and scope", (
 });
 
 test("the shape requires test mode, valid references and bounded intervals", () => {
-  const {eventTitle:_,...withoutTitle}=candidate;
+  const withoutTitle=Object.fromEntries(Object.entries(candidate).filter(([field])=>field!=="eventTitle"));
   assert.throws(()=>digestSecretariatTestDecision(withoutTitle),/SECRETARIAT_DECISION_INVALID/);
-  const {testConsent:__,...withoutConsent}=candidate,{testRecipientDigest:___,...withoutRecipient}=candidate;
+  const withoutConsent=Object.fromEntries(Object.entries(candidate).filter(([field])=>field!=="testConsent"));
+  const withoutRecipient=Object.fromEntries(Object.entries(candidate).filter(([field])=>field!=="testRecipientDigest"));
   assert.throws(()=>digestSecretariatTestDecision(withoutConsent),/SECRETARIAT_DECISION_INVALID/);
   assert.throws(()=>digestSecretariatTestDecision(withoutRecipient),/SECRETARIAT_DECISION_INVALID/);
   for (const change of [{mode:"live"},{appointmentKind:"phone"},{consent:true},{recipientEmail:["SYNTHETIC",["EXAMPLE","INVALID"].join(".")].join("@")},
