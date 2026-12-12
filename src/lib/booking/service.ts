@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { AppSession } from "@/lib/auth/session";
 import { assertCrmUuid, crmPayloadDigest, type TenantTransactionOptions, type TenantTransaction } from "@/lib/crm-command";
 import type { TenantScope } from "@/lib/db/tenant-client";
-import { getBookingCalendarAccess, getConfirmedBookingAccess } from "./connections";
+import { assertConfirmedCalendarOpen, getBookingCalendarAccess, getConfirmedBookingAccess } from "./connections";
 import { assertBookingRuntime, bookingRuntimeMode } from "./runtime";
 import { assertBookingActivation } from "./activation";
 import { BookingProviderError, createBookingProvider, createBookingProviderWithAccess, type BookingProviderOptions } from "./providers";
@@ -285,12 +285,15 @@ export async function confirmBooking(session:AppSession,id:string,options:Bookin
     if(options.connectionResolver||options.providerFactory||options.drivingRouter)throw new BookingError("SECRETARIAT_BOOKING_ADAPTER_FORBIDDEN",403);
     assertRuntime(options);
   }
-  assertCrmUuid(id);const pre=await withBookingTransaction(session,async(tx,fresh)=>{await expireBookingHolds(tx,fresh,clock(options));return readBooking(tx,fresh,id);},options);
-  if(options.secretariatPilotSessionId!==undefined && pre.secretariatMessagePolicy!=="outlook_only")
-    throw new BookingError("SECRETARIAT_MESSAGE_BINDING_REQUIRED",403);
+  assertCrmUuid(id);
+  const pre=await withBookingTransaction(session,async(tx,fresh)=>{
+    if(pilot===undefined)await expireBookingHolds(tx,fresh,clock(options));
+    return readBooking(tx,fresh,id);
+  },options);
+  if(pilot!==undefined && (pre.secretariatMessagePolicy!=="outlook_only" || pre.provider!=="microsoft" ||
+    pre.kind!=="teams" || !pre.recipientEmail))throw new BookingError("SECRETARIAT_MESSAGE_BINDING_REQUIRED",403);
   if(pre.state!=="held")return pre;
-  if(pilot!==undefined && (pre.provider!=="microsoft"||pre.kind!=="teams"||!pre.recipientEmail))
-    throw new BookingError("SECRETARIAT_MESSAGE_BINDING_REQUIRED",403);
+  if(pilot!==undefined && !(Date.parse(pre.expiresAt)>clock(options)))throw new BookingError("SECRETARIAT_HOLD_EXPIRED",409);
   const confirmedAccess=pilot===undefined?undefined:await getConfirmedBookingAccess(scope(session),{
     sessionId:pilot,bookingId:pre.id,recipientEmail:pre.recipientEmail!,connectionId:pre.connectionId,revision:pre.connectionRevision,calendarId:pre.calendarId});
   const c=confirmedAccess??await connection(session,pre.provider,options);
@@ -299,6 +302,11 @@ export async function confirmBooking(session:AppSession,id:string,options:Bookin
   const claimed=await withBookingTransaction(session,async(tx,fresh)=>{
     await bookingResourceLock(tx,fresh);await options.authorize?.(tx,fresh);await expireBookingHolds(tx,fresh,clock(options));const row=await readBooking(tx,fresh,id);
     if(row.state!=="held")return {row,claimed:false};
+    if(pilot!==undefined){
+      if(row.secretariatMessagePolicy!=="outlook_only" || !row.recipientEmail)throw new BookingError("SECRETARIAT_MESSAGE_BINDING_REQUIRED",403);
+      await assertConfirmedCalendarOpen(tx,scope(fresh),{sessionId:pilot,bookingId:row.id,recipientEmail:row.recipientEmail,
+        connectionId:row.connectionId,calendarId:row.calendarId,revision:row.connectionRevision});
+    }
     await verifyConnection(tx,fresh,c);
     const current=await effectiveRules(tx,fresh,row.kind,{location:row.rules.location,locationConfirmed:row.rules.locationConfirmed??false,propertyId:row.rules.propertyId??null});
     if(row.rules.propertyId&&current.location!==row.rules.location)throw new BookingError("PROPERTY_LOCATION_CHANGED",409);

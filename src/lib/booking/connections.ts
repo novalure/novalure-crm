@@ -311,18 +311,31 @@ export async function getBookingCalendarAccess(scope: TenantScope, provider: Boo
 
 /** Confirm may reuse a still-valid credential only for the signed reservation.
  * A pending rotation or expired token must be handled by the protected refresh path. */
-export async function getConfirmedBookingAccess(scope:TenantScope,binding:{
+type ConfirmedCalendarBinding={
   sessionId:string;bookingId:string;recipientEmail:string;connectionId:string;calendarId:string;revision:number
-}) {
+};
+
+export async function assertConfirmedCalendarOpen(tx:TenantTransaction,scope:TenantScope,binding:ConfirmedCalendarBinding) {
+  const recipientHash=createHash("sha256").update(binding.recipientEmail).digest("hex");
+  let gate: {allowed:boolean} | null;
+  try {
+    gate=await tx.queryOne<{allowed:boolean}>(
+      "select public.crm_secretariat_confirm_refresh_open($1,$2,$3,$4,$5,$6,$7) as allowed",
+      [binding.sessionId,binding.bookingId,recipientHash,scope.workspaceId,scope.actorId,binding.connectionId,binding.revision]);
+  } catch (error) {
+    const code=(error as {code?:unknown} | null)?.code;
+    if(code==="42883"||code==="42501")throw new BookingConnectionError("calendar_refresh_guard_unavailable",503);
+    throw error;
+  }
+  if(gate?.allowed!==true)throw new BookingConnectionError("calendar_refresh_reconciliation_required",503);
+}
+
+export async function getConfirmedBookingAccess(scope:TenantScope,binding:ConfirmedCalendarBinding) {
   const snapshot={...binding};
   const provider="microsoft";
   if(process.env.VERCEL_ENV==="production" || bookingRuntimeMode()==="production")assertBookingOAuthConfiguration(provider);
   const credentials=await withTenantTransaction(scope,async tx=>{
-    const recipientHash=createHash("sha256").update(snapshot.recipientEmail).digest("hex");
-    const gate=await tx.queryOne<{allowed:boolean}>(
-      "select public.crm_secretariat_confirm_refresh_open($1,$2,$3,$4,$5,$6,$7) as allowed",
-      [snapshot.sessionId,snapshot.bookingId,recipientHash,scope.workspaceId,scope.actorId,snapshot.connectionId,snapshot.revision]);
-    if(gate?.allowed!==true)throw new BookingConnectionError("calendar_refresh_reconciliation_required",503);
+    await assertConfirmedCalendarOpen(tx,scope,snapshot);
     const row=await selectConnection(tx,scope,provider,true);
     if(!row || row.status!=="connected" || row.id!==snapshot.connectionId || Number(row.revision)!==snapshot.revision ||
       row.writeCalendarId!==snapshot.calendarId || !row.encryptedTokens)
