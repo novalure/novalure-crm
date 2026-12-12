@@ -103,8 +103,28 @@ try {
   if(!(await client.query("select to_regclass('public.crm_secretariat_booking_session_issuances') is not null present")).rows[0].present)
     await client.query(await stage('session_status'));
   await client.query(await stage('owner_test_consent'));
-  await client.query(`insert into public.crm_secretariat_booking_test_targets(grant_id,target_contact_id,recipient_digest,operator_reference,not_before,expires_at)
-    select id,target_contact_id,test_recipient_digest,$2::uuid,not_before,expires_at from public.crm_secretariat_booking_pilot_grants where id=$1`,[grant,randomUUID()]);
+  await client.query(await stage('operator_target'));
+  const operatorRef=randomUUID();
+  const registration=(await client.query('select original_operation_id,original_revision,original_payload_hash,target_contact_id from crm_secretariat_booking_pilot_grants where id=$1',[grant])).rows[0];
+  const targetArgs=[grant,registration.original_operation_id,registration.original_revision,registration.original_payload_hash,registration.target_contact_id,recipientDigest,operatorRef];
+  const register=async(args)=>(await client.query('select public.crm_secretariat_register_test_target($1,$2,$3,$4,$5,$6,$7) ref',args)).rows[0].ref;
+  for(const [index,value] of [[1,randomUUID()],[5,hex()]]){
+    const changed=[...targetArgs];changed[index]=value;
+    await client.query('savepoint wrong_target');
+    await assert.rejects(register(changed),e=>e.code==='P0002');
+    await client.query('rollback to savepoint wrong_target');
+  }
+  assert.equal(await register(targetArgs),operatorRef);
+  assert.equal(await register(targetArgs),operatorRef);
+  assert.equal((await client.query('select count(*)::int n from crm_secretariat_booking_test_targets where grant_id=$1',[grant])).rows[0].n,1);
+  await client.query('savepoint revoke_target');
+  await client.query('update crm_secretariat_booking_test_targets set revoked_at=clock_timestamp() where grant_id=$1 and operator_reference=$2',[grant,operatorRef]);
+  await assert.rejects(register(targetArgs),e=>e.code==='P0002');
+  await client.query('rollback to savepoint revoke_target');
+  const runtimeAccess=await client.query(`select rolname from pg_roles where rolname in
+    ('novalure_app','novalure_tenant_app','novalure_secretariat_booking_executor') and
+    has_function_privilege(oid,'public.crm_secretariat_register_test_target(uuid,uuid,bigint,text,uuid,text,uuid)','EXECUTE')`);
+  assert.equal(runtimeAccess.rowCount,0);
   await client.query('reset role');
   await client.query(await stage('session_hash_acl'));
   await client.query(await stage('claim_hash_acl'));
