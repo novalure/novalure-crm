@@ -7,6 +7,10 @@ begin
    or not exists(select 1 from pg_roles where rolname=current_user and not(rolcanlogin or rolinherit or rolsuper or rolbypassrls or rolcreatedb or rolcreaterole or rolreplication))
    or not has_schema_privilege(current_user,'public','CREATE')
    or to_regclass('public.crm_secretariat_booking_owner_decisions') is null
+   or not exists(select 1 from pg_attribute where attrelid=to_regclass('public.crm_secretariat_booking_owner_decisions')
+        and attname='valid_until' and atttypid='timestamptz'::regtype and attnotnull and not attisdropped)
+   or to_regclass('public.crm_secretariat_booking_owner_test_consents') is null
+   or to_regclass('public.crm_secretariat_booking_test_targets') is null
    or to_regclass('public.crm_studio_source_receipts') is null
    or to_regclass('public.crm_studio_service_delegations') is null
  then raise exception 'SECRETARIAT_SOURCE_INSTALLER_REQUIRED' using errcode='42501';end if;

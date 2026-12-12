@@ -211,6 +211,16 @@ try {
   await client.query('grant execute on function public.crm_secretariat_booking_owner_candidate(uuid,uuid) to novalure_app');
   await client.query('reset role');await client.query('set local role crm_website_sales_metadata_owner');
   const metadata=await stage('owner_decision_metadata');
+  // Keep the historical object (including its ACL and dependencies) intact.
+  // Install the candidate under its production name inside this rollback only.
+  await client.query('alter function public.crm_secretariat_booking_executor_source(uuid,text,uuid) rename to fixture_predecessor_executor_source');
+  await client.query(await stage('executor_source'));
+  const sourceBody=(await stage('executor_source')).match(/as \$fn\$([\s\S]*?)\$fn\$/i)[1];
+  assert.equal((await client.query("select prosrc from pg_proc where oid='public.crm_secretariat_booking_executor_source(uuid,text,uuid)'::regprocedure")).rows[0].prosrc,sourceBody);
+  await client.query(`create function public.synthetic_decision_source(uuid,text,uuid) returns boolean language sql
+    security definer set search_path=pg_catalog,public as 'select public.crm_secretariat_booking_executor_source($1,$2,$3)'`);
+  await client.query('revoke all on function public.synthetic_decision_source(uuid,text,uuid) from public');
+  await client.query('grant execute on function public.synthetic_decision_source(uuid,text,uuid) to novalure_secretariat_booking_executor');
   await client.query(makeTestFunction(metadata,'crm_secretariat_booking_record_owner_decision','synthetic_v2_record_owner_decision'));
   await client.query('revoke all on function public.synthetic_v2_record_owner_decision(uuid,text,uuid,uuid,uuid,timestamptz) from public');
   await client.query('grant execute on function public.synthetic_v2_record_owner_decision(uuid,text,uuid,uuid,uuid,timestamptz) to crm_website_sales_service_identity_owner');
@@ -450,6 +460,18 @@ try {
     join public.crm_secretariat_booking_owner_test_consents c on c.grant_id=d.grant_id where d.grant_id=$1`,[grant])).rows[0];
   assert.equal(iso(receipt.valid_until),result.validUntil);assert.equal(receipt.decision_hash,result.decisionHash);
   assert.equal(receipt.recipient_digest,recipientDigest);
+  await client.query('savepoint decision_to_source');
+  await client.query('set session authorization novalure_secretariat_booking_executor');
+  await client.query("select set_config('app.actor_id',$1,true),set_config('app.tenant_id',$2,true)",[g.actor_user_id,g.workspace_id]);
+  const checkSource=async(hash)=>(await client.query('select public.synthetic_decision_source($1,$2,$3) ok',[grant,hash,principal])).rows[0].ok;
+  assert.equal(await checkSource(hex()),false,'unrelated decision must remain denied');
+  assert.equal(await checkSource(result.decisionHash),true,'current source must recognize the actually stored decision');
+  await client.query('rollback to savepoint decision_to_source');
+  await client.query('savepoint current_hold_installer');
+  await client.query('set session authorization neondb_owner');
+  await assert.rejects(client.query(await stage('hold_rights')),
+    error=>error.code==='42501'&&error.message==='SECRETARIAT_HOLD_RIGHTS_NOT_QUALIFIED');
+  await client.query('rollback to savepoint current_hold_installer');
   const counts=(await client.query(`select
     (select count(*)::int from public.crm_secretariat_booking_owner_decisions where grant_id=$1) decisions,
     (select count(*)::int from public.crm_secretariat_booking_owner_test_consents where grant_id=$1) receipts`,[grant])).rows[0];

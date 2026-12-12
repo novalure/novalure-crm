@@ -9,6 +9,7 @@ do $guard$ begin
    or to_regprocedure('public.crm_secretariat_booking_executor_source(uuid,text,uuid)') is null
    or to_regprocedure('public.crm_secretariat_booking_executor_organizer(uuid,uuid,text)') is null
    or to_regprocedure('public.crm_secretariat_booking_executor_check_payload(uuid,uuid,text,uuid,text,uuid,uuid,timestamptz,text,text,date)') is null
+   or to_regclass('public.crm_secretariat_hold_message_bindings') is null
    or to_regclass('public.crm_secretariat_booking_claim_bindings') is null then
    raise exception 'SECRETARIAT_HOLD_INSTALLER_REQUIRED' using errcode='42501';end if;
 end $guard$;
