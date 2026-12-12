@@ -20,12 +20,13 @@ const timeZone=z.string().min(1).max(80).refine(value=>{
 });
 const original=z.strictObject({operationId:id,revision:version,payloadHash:digest,leadId:id,submissionId:id,acceptedAt:instant});
 const schema=z.strictObject({
-  contractVersion:z.literal("crm-secretariat-case-progress-v1"),
+  contractVersion:z.literal("crm-secretariat-case-progress-v2"),
   workspaceId:id,projectId:id,original,followupReceiptId:id,followupCommandDigest:digest,
   expectedLeadVersion:version,progressVersion:version,previousProgressDigest:digest.nullable(),
   qualification:z.strictObject({evidenceId:id,evidenceVersion:version,evidenceDigest:digest}),
   selection:z.strictObject({evidenceId:id,evidenceVersion:version,evidenceDigest:digest,
-    selectedStart:instant,selectedEnd:instant,timeZone,organizerId:id,targetContactId:id,recipientDigest:digest}),
+    selectedStart:instant,selectedEnd:instant,timeZone,organizerId:id,targetContactId:id,recipientDigest:digest,
+    provider:z.literal("microsoft"),connectionId:id,connectionRevision:version,calendarId:z.string().min(1).max(500)}),
 }).refine(value=>value.selection.selectedEnd>value.selection.selectedStart &&
   (value.progressVersion===1?value.previousProgressDigest===null:value.previousProgressDigest!==null));
 
@@ -55,6 +56,8 @@ export function assertSecretariatProgressTransition(previous:unknown,current:unk
     crmPayloadDigest(after.original)!==crmPayloadDigest(before.original) || after.followupReceiptId!==before.followupReceiptId ||
     after.followupCommandDigest!==before.followupCommandDigest || after.selection.organizerId!==before.selection.organizerId ||
     after.selection.targetContactId!==before.selection.targetContactId || after.selection.recipientDigest!==before.selection.recipientDigest ||
+    after.selection.connectionId!==before.selection.connectionId || after.selection.connectionRevision!==before.selection.connectionRevision ||
+    after.selection.calendarId!==before.selection.calendarId ||
     (after.qualification.evidenceId===before.qualification.evidenceId && after.qualification.evidenceVersion<before.qualification.evidenceVersion) ||
     (after.qualification.evidenceId===before.qualification.evidenceId && after.qualification.evidenceVersion===before.qualification.evidenceVersion &&
       after.qualification.evidenceDigest!==before.qualification.evidenceDigest) ||

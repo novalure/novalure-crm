@@ -207,6 +207,20 @@ try {
   await copy('crm_secretariat_booking_pilot_grants',grant,{id:foreignGrant,project_id:randomUUID(),decision_id:randomUUID(),delegation_public_key:key()});
   const g=(await client.query("select to_jsonb(g) value from crm_secretariat_booking_pilot_grants g where id=$1",[grant])).rows[0].value;
   const iso=value=>new Date(value).toISOString();
+  await client.query('alter table crm_secretariat_booking_owner_decisions add column followup_receipt_id uuid, add column followup_command_digest text');
+  const receiptId=randomUUID(),auditId=randomUUID(),requestHash=hex();
+  await client.query("select set_config('app.tenant_id',$1,true),set_config('app.actor_id',$2,true)",[g.workspace_id,g.actor_user_id]);
+  const sourceOriginal={operationId:g.original_operation_id,revision:g.original_revision,payloadHash:g.original_payload_hash,
+    leadId:g.original_lead_id,submissionId:g.original_submission_id,acceptedAt:iso(g.original_accepted_at)};
+  const followup={original:sourceOriginal,qualification:{outcome:'needs_information'},commandDigest:requestHash};
+  const lead=(await client.query("update leads set metadata=metadata||jsonb_build_object('studioFollowup',$2::jsonb),version=version+1 where id=$1 returning version",
+    [g.original_lead_id,JSON.stringify(followup)])).rows[0];
+  await client.query("insert into audit_logs(id,workspace_id,project_id,actor_user_id,action,entity_type,entity_id) values($1,$2,$3,$4,'studio.followup.confirm','crm_command',$5)",
+    [auditId,g.workspace_id,g.project_id,g.actor_user_id,g.original_lead_id]);
+  await client.query(`insert into crm_command_receipts(id,workspace_id,project_id,actor_user_id,operation,resource_id,idempotency_key,request_hash,response,audit_reference,correlation_id,data_classification,data_purpose)
+    values($1,$2,$3,$4,'studio.followup.confirm',$5,crm_studio_followup_uuid('crm-studio-followup-v1:effect',$6)::text,$7,$8,$9,$10,'NOVALURE_INTERNAL','crm_sales')`,
+    [receiptId,g.workspace_id,g.project_id,g.actor_user_id,g.original_lead_id,g.original_operation_id,requestHash,
+      JSON.stringify({status:'COMMITTED',persisted:true,receipt:{receiptId,original:sourceOriginal,commandDigest:requestHash,leadVersion:Number(lead.version)}}),auditId,randomUUID()]);
   const base={contractVersion:'crm-secretariat-booking-test-decision-v2',mode:'test',grantId:g.id,decisionId:g.decision_id,
     principalId:g.principal_id,delegationKeyDigest:createHash('sha256').update(Buffer.from(g.delegation_public_key,'base64url')).digest('hex'),
     ownerUserId:owner.id,ownerIdentityId:owner.identity_id,ownerSessionId:sessionId,ownerPreparedAt:new Date().toISOString(),
@@ -410,11 +424,16 @@ try {
   await client.query('set session authorization novalure_app');
   const result=await decide();assert.equal(result.decisionHash,createHash('sha256').update(bytes(base)).digest('hex'));
   assert.ok(Date.parse(result.validUntil)>Date.now(),'stored decision must be currently valid');
+  assert.deepEqual(await decide(),result,'same owner decision must replay without extending its deadline');
   await client.query('reset session authorization');
   const receipt=(await client.query(`select d.valid_until,c.decision_hash,c.recipient_digest from public.crm_secretariat_booking_owner_decisions d
     join public.crm_secretariat_booking_owner_test_consents c on c.grant_id=d.grant_id where d.grant_id=$1`,[grant])).rows[0];
   assert.equal(iso(receipt.valid_until),result.validUntil);assert.equal(receipt.decision_hash,result.decisionHash);
   assert.equal(receipt.recipient_digest,recipientDigest);
+  const counts=(await client.query(`select
+    (select count(*)::int from public.crm_secretariat_booking_owner_decisions where grant_id=$1) decisions,
+    (select count(*)::int from public.crm_secretariat_booking_owner_test_consents where grant_id=$1) receipts`,[grant])).rows[0];
+  assert.deepEqual(counts,{decisions:1,receipts:1});
   const contactPolicies=(await client.query(`select polname,polcmd,polpermissive,
     encode(public.digest(convert_to(btrim(regexp_replace(pg_get_expr(polqual,polrelid),'[[:space:]]+',' ','g')),'UTF8'),'sha256'),'hex') qual_hash,
     pg_get_expr(polwithcheck,polrelid) check_expr from pg_policy

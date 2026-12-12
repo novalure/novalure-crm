@@ -1,7 +1,7 @@
 import "server-only";
 import type {AppSession} from "@/lib/auth/session";
-import {assertCrmUuid,CrmCommandError,withCrmRead,type TenantTransactionOptions} from "@/lib/crm-command";
-import {secretariatTestDecisionBytes} from "./secretariat-decision-contract";
+import {assertCrmUuid,assertProjectGrant,CrmCommandError,withCrmRead,type TenantTransactionOptions} from "@/lib/crm-command";
+import {secretariatTestDecisionBytes,type SecretariatTestDecision} from "./secretariat-decision-contract";
 import {validateSecretariatOwnerCandidate} from "./secretariat-owner-candidate";
 import {currentTenantTransaction} from "@/lib/db/transaction-context";
 import {TenantCommitDeadlineError} from "@/lib/db/tenant-client";
@@ -20,11 +20,12 @@ export async function confirmSecretariatOwnerDecision(session:AppSession,grantId
   const owner=Object.freeze({...session});
   try {assertCrmUuid(grantId);assertCrmUuid(owner.workspaceId);assertCrmUuid(owner.userId);assertCrmUuid(owner.authSessionId);assertCrmUuid(owner.authIdentityId);}
   catch{return denied();}
-  let bytes:string,digest:string,latestAllowed:number,deadline="";
+  let bytes:string,digest:string,candidate:Readonly<SecretariatTestDecision>,latestAllowed:number,deadline="";
   try {
     const snapshot=validateSecretariatOwnerCandidate(rawCandidate,owner,grantId);
     if(!/^[a-f0-9]{64}$/.test(expectedDigest)||snapshot.digest!==expectedDigest)return denied();
     digest=snapshot.digest;bytes=secretariatTestDecisionBytes(snapshot.candidate).toString("utf8");
+    candidate=snapshot.candidate;
     latestAllowed=Math.min(Date.parse(snapshot.candidate.expiresAt),Date.parse(snapshot.candidate.ownerPreparedAt)+300_000);
   } catch{return denied();}
   let invoked=false;
@@ -32,6 +33,18 @@ export async function confirmSecretariatOwnerDecision(session:AppSession,grantId
     return await withCrmRead(owner,async(tx,fresh)=>{
       if(fresh.role!=="owner"||fresh.serviceIdentity||fresh.source!=="cookie"||fresh.workspaceId!==owner.workspaceId||
         fresh.userId!==owner.userId||fresh.authIdentityId!==owner.authIdentityId||fresh.authSessionId!==owner.authSessionId)return denied();
+      await assertProjectGrant(tx,fresh,candidate.projectId,true);
+      // Check the locked organizer connection in the same transaction as the
+      // decision. Only calendar metadata is needed here.
+      const calendar=await tx.queryOne<{id:string}>(`select c.id from public.booking_calendar_connections c
+        where c.workspace_id=$1 and c.user_id=$2 and c.id=$3 and c.revision=$4
+          and c.provider='microsoft' and c.status='connected' and c.write_calendar_id=$5
+          and lower(c.account_label)='hello@novalure.eu' and exists (
+            select 1 from jsonb_array_elements(c.calendars) item
+            where item->>'id'=c.write_calendar_id and item->'canWrite'='true'::jsonb
+              and item->'teamsSupported'='true'::jsonb)
+        for share of c`,[fresh.workspaceId,candidate.organizerId,candidate.connectionId,candidate.connectionRevision,candidate.calendarId]);
+      if(!calendar)return denied();
       invoked=true;
       const row=await tx.queryOne<{decisionResult:unknown}>(
         "select public.crm_secretariat_booking_decide($1::uuid,$2::uuid,$3::text) as \"decisionResult\"",

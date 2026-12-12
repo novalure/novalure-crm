@@ -21,7 +21,7 @@ const candidate={contractVersion:"crm-secretariat-booking-test-decision-v2",mode
   receiverDeploymentId:"dpl_synthetic",receiverRevision:"c".repeat(40),notBefore:"2026-12-11T09:00:00.000Z",expiresAt:"2026-12-11T09:30:00.000Z"};
 const session={authenticated:true,source:"cookie",role:"owner",workspaceId:candidate.workspaceId,userId:candidate.ownerUserId,
   authIdentityId:candidate.ownerIdentityId,authSessionId:candidate.ownerSessionId} as AppSession;
-function fixture(failCommit:boolean|"missing"=false,clockMode?:"before"|"after"|"posterror",ownerView?:unknown){
+function fixture(failCommit:boolean|"missing"=false,clockMode?:"before"|"after"|"posterror",ownerView?:unknown,projectWritable=true,calendarMatches=true){
   const statements:string[]=[],args:unknown[][]=[],releases:unknown[]=[];let clockCalls=0;
   const client={query:async(sql:string,params:unknown[]=[])=>{
     statements.push(sql);
@@ -29,6 +29,12 @@ function fixture(failCommit:boolean|"missing"=false,clockMode?:"before"|"after"|
     if(sql.includes("set_config('app.tenant_id'"))return {rows:[{workspaceId:params[0],actorId:params[1]}]};
     if(sql.includes("crm_lock_active_member"))return {rows:[{role:"owner",productRole:"platform_admin",operatingModel:"novalure_internal",authIdentityId:session.authIdentityId}]};
     if(sql.includes("crm_lock_active_session"))return {rows:[{active:true}]};
+    if(sql.includes("crm_lock_project_access"))return {rows:[{allowed:projectWritable&&params[0]===candidate.workspaceId&&params[1]===candidate.projectId&&params[2]===true&&params[3]===session.userId}]};
+    if(sql.includes("select id from projects"))return {rows:[{id:candidate.projectId}]};
+    if(sql.includes("from public.booking_calendar_connections c")){
+      assert.deepEqual(params,[candidate.workspaceId,candidate.organizerId,candidate.connectionId,candidate.connectionRevision,candidate.calendarId]);
+      return {rows:calendarMatches?[{id:candidate.connectionId}]:[]};
+    }
     if(sql.includes("crm_secretariat_booking_owner_candidate"))return {rows:[{candidate:ownerView}]};
     if(sql.includes("crm_secretariat_booking_decide")){args.push(params);return {rows:[{decisionResult:{decisionHash:digestSecretariatTestDecision(candidate),validUntil:"2026-12-11T09:04:00.000Z"}}]};}
     if(sql.includes("clock_timestamp() <")){clockCalls++;if(clockMode==="posterror"&&clockCalls===2)throw new Error("synthetic clock read failure");
@@ -38,6 +44,20 @@ function fixture(failCommit:boolean|"missing"=false,clockMode?:"before"|"after"|
   },release:(discard?:boolean)=>{releases.push(discard);}} as unknown as PoolClient;
   return {pool:{connect:async()=>client},statements,args,releases};
 }
+
+test("owner without project write access cannot record a test selection",async()=>{
+  const f=fixture(false,undefined,undefined,false);
+  await assert.rejects(confirmSecretariatOwnerDecision(session,candidate.grantId,candidate,digestSecretariatTestDecision(candidate),f),
+    {code:"SECRETARIAT_CONFIRMATION_UNAVAILABLE"});
+  assert.equal(f.args.length,0);
+});
+
+test("a missing or changed organizer calendar blocks the decision write",async()=>{
+  const f=fixture(false,undefined,undefined,true,false);
+  await assert.rejects(confirmSecretariatOwnerDecision(session,candidate.grantId,candidate,digestSecretariatTestDecision(candidate),f),
+    {code:"SECRETARIAT_CONFIRMATION_UNAVAILABLE"});
+  assert.equal(f.args.length,0);
+});
 
 test("confirmation submits only exact snapshot bytes for the same personal owner session",async()=>{
   const digest=digestSecretariatTestDecision(candidate),f=fixture(),raw={...candidate};

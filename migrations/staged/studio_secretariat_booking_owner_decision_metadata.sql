@@ -15,6 +15,7 @@ create table public.crm_secretariat_booking_owner_decisions (
  decision_id uuid not null unique, decision_hash text not null check(decision_hash~'^[a-f0-9]{64}$'),
  owner_user_id uuid not null, owner_identity_id uuid not null, owner_session_id uuid not null,
  owner_prepared_at timestamptz not null, valid_until timestamptz not null check(isfinite(valid_until)),
+ followup_receipt_id uuid not null, followup_command_digest text not null check(followup_command_digest~'^[a-f0-9]{64}$'),
  recorded_at timestamptz not null default clock_timestamp()
 );
 alter table public.crm_secretariat_booking_owner_decisions enable row level security;
@@ -38,7 +39,7 @@ create function public.crm_secretariat_booking_record_owner_decision(p_grant uui
  p_owner uuid,p_identity uuid,p_session uuid,p_auth_deadline timestamptz) returns jsonb
 language plpgsql volatile security definer set search_path=pg_catalog,public as $fn$
 declare g public.crm_secretariat_booking_pilot_grants; d jsonb; expected jsonb; decided timestamptz; digest_hex text; publication_title text; recipient_email text;
- target_deadline timestamptz; source_deadline timestamptz; valid_until timestamptz;
+ target_deadline timestamptz; source_deadline timestamptz; valid_until timestamptz; stored_deadline timestamptz; followup record;
 begin
  if session_user<>'novalure_app' or current_setting('session_replication_role')<>'origin'
    or p_grant is null or p_owner is null or p_identity is null or p_session is null
@@ -143,11 +144,48 @@ begin
  valid_until:=date_trunc('milliseconds',least(g.expires_at,target_deadline,source_deadline,p_auth_deadline,decided+interval '5 minutes'));
  if valid_until<=clock_timestamp() then raise exception 'SECRETARIAT_DECISION_DENIED' using errcode='42501';end if;
  digest_hex:=encode(public.digest(convert_to(p_bytes,'UTF8'),'sha256'),'hex');
- insert into public.crm_secretariat_booking_owner_decisions(grant_id,decision_id,decision_hash,owner_user_id,owner_identity_id,owner_session_id,owner_prepared_at,valid_until)
- values(g.id,g.decision_id,digest_hex,p_owner,p_identity,p_session,decided,valid_until);
+ -- Preserve the historical Sales outcome. This decision applies only to its
+ -- synthetic original and cannot turn the lead into a qualified customer.
+ select r.id,r.request_hash into followup from public.crm_command_receipts r
+ join public.leads l on l.id=r.resource_id and l.project_id=r.project_id and l.workspace_id=r.workspace_id
+ join public.form_submissions fs on fs.id=g.original_submission_id and fs.workspace_id=r.workspace_id
+   and fs.project_id=r.project_id and fs.lead_id=l.id and fs.contact_id=g.original_contact_id and fs.mode='test'
+ where r.workspace_id=g.workspace_id and r.project_id=g.project_id and r.resource_id=g.original_lead_id
+   and r.operation='studio.followup.confirm'
+   and r.idempotency_key=public.crm_studio_followup_uuid('crm-studio-followup-v1:effect',g.original_operation_id)::text
+   and r.response->>'status'='COMMITTED' and r.response->'persisted'='true'::jsonb
+   and r.response#>>'{receipt,receiptId}'=r.id::text and r.response#>>'{receipt,commandDigest}'=r.request_hash
+   and r.response#>>'{receipt,leadVersion}'=l.version::text and l.contact_id=g.original_contact_id
+   and l.metadata#>>'{studioFollowup,qualification,outcome}'='needs_information'
+   and l.metadata#>>'{studioFollowup,commandDigest}'=r.request_hash
+   and l.metadata#>'{studioFollowup,original}'=r.response#>'{receipt,original}'
+   and r.response#>'{receipt,original}'=jsonb_build_object('operationId',g.original_operation_id,'revision',g.original_revision,
+     'payloadHash',g.original_payload_hash,'leadId',g.original_lead_id,'submissionId',g.original_submission_id,
+     'acceptedAt',expected->>'originalAcceptedAt') for share of l,fs;
+ if not found then raise exception 'SECRETARIAT_DECISION_DENIED' using errcode='42501';end if;
+ insert into public.crm_secretariat_booking_owner_decisions(grant_id,decision_id,decision_hash,owner_user_id,owner_identity_id,owner_session_id,owner_prepared_at,valid_until,followup_receipt_id,followup_command_digest)
+ values(g.id,g.decision_id,digest_hex,p_owner,p_identity,p_session,decided,valid_until,followup.id,followup.request_hash)
+ on conflict (grant_id) do nothing;
+ if not found then
+   -- A replay can observe only its own immutable decision and receipt.
+   -- Keep the original deadline even if the session has since been extended.
+   select d.valid_until into stored_deadline
+     from public.crm_secretariat_booking_owner_decisions d
+     join public.crm_secretariat_booking_owner_test_consents c using(grant_id)
+     where d.grant_id=g.id and d.decision_id=g.decision_id and d.decision_hash=digest_hex
+       and d.followup_receipt_id=followup.id and d.followup_command_digest=followup.request_hash
+       and d.owner_user_id=p_owner and d.owner_identity_id=p_identity and d.owner_session_id=p_session
+       and d.owner_prepared_at=decided and c.decision_hash=digest_hex and c.consent_reference=g.consent_reference
+       and c.owner_user_id=p_owner and c.owner_identity_id=p_identity and c.owner_session_id=p_session
+       and c.target_contact_id=g.target_contact_id and c.recipient_digest=g.test_recipient_digest
+       and c.purpose='SYNTHETIC_INTERNAL_TEST';
+   if not found then raise exception 'SECRETARIAT_DECISION_DENIED' using errcode='42501';end if;
+   valid_until:=least(valid_until,stored_deadline);
+ else
  insert into public.crm_secretariat_booking_owner_test_consents(grant_id,consent_reference,decision_hash,target_contact_id,recipient_digest,
    owner_user_id,owner_identity_id,owner_session_id)
  values(g.id,g.consent_reference,digest_hex,g.target_contact_id,g.test_recipient_digest,p_owner,p_identity,p_session);
+ end if;
  -- Target authorization and the personal session can expire while a source
  -- or uniqueness lock waits; roll back both records on any late failure.
  if valid_until<=clock_timestamp() or g.expires_at<=clock_timestamp() or decided<clock_timestamp()-interval '5 minutes'

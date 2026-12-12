@@ -6,13 +6,22 @@ import type {AppSession} from "../src/lib/auth/session";
 
 const id=(n:number)=>`00000000-0000-4000-8000-${String(n).padStart(12,"0")}`;
 const hash=(c:string)=>c.repeat(64);
-const initial=()=>({contractVersion:"crm-secretariat-case-progress-v1",workspaceId:id(1),projectId:id(2),
+const initial=()=>({contractVersion:"crm-secretariat-case-progress-v2",workspaceId:id(1),projectId:id(2),
   original:{operationId:id(3),revision:1,payloadHash:hash("a"),leadId:id(4),submissionId:id(5),acceptedAt:"2035-01-01T10:00:00.000Z"},
   followupReceiptId:id(6),followupCommandDigest:hash("b"),expectedLeadVersion:2,progressVersion:1,previousProgressDigest:null,
   qualification:{evidenceId:id(7),evidenceVersion:1,evidenceDigest:hash("c")},
   selection:{evidenceId:id(8),evidenceVersion:1,evidenceDigest:hash("d"),selectedStart:"2035-01-02T10:00:00.000Z",
-    selectedEnd:"2035-01-02T10:30:00.000Z",timeZone:"Europe/Vienna",organizerId:id(9),targetContactId:id(10),recipientDigest:hash("e")}});
+    selectedEnd:"2035-01-02T10:30:00.000Z",timeZone:"Europe/Vienna",organizerId:id(9),targetContactId:id(10),recipientDigest:hash("e"),
+    provider:"microsoft",connectionId:id(11),connectionRevision:2,calendarId:"fixture-write-calendar"}});
 const next=(before=initial())=>({...structuredClone(before),expectedLeadVersion:3,progressVersion:2,previousProgressDigest:digestSecretariatCaseProgress(before)});
+
+test("a revised selection stays on the confirmed Microsoft connection and calendar",()=>{
+  const first=initial(),second=next(first);
+  for(const changed of [{provider:"google"},{connectionId:id(12)},{connectionRevision:3},{calendarId:"other"}]){
+    const selection={...second.selection,evidenceId:id(13),evidenceVersion:2,...changed};
+    assert.throws(()=>assertSecretariatProgressTransition(first,{...second,selection}));
+  }
+});
 
 test("an amendment snapshots and chains exact source, receipt, lead and evidence references",()=>{
   const first=initial(),frozen=parseSecretariatCaseProgress(first),second=next(first);
