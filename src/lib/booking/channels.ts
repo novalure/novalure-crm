@@ -138,6 +138,8 @@ async function claim(session:ChannelSession,action:Exclude<BookingChannelAction,
 }
 export async function dispatchBookingChannelAction(token:string,action:BookingChannelAction,raw:unknown,request:Request,options:BookingChannelOptions={}){
   const session=await loadSession(token,request,options);const body=raw;
+  if(options.secretariatClaimAuthorization && session.relation.source!=="secretariat_pilot")
+    throw new BookingError("SECRETARIAT_BOOKING_DENIED",403);
   if(session.relation.source==="secretariat_pilot"){
     const claim=options.secretariatClaimAuthorization,dispatch=options.secretariatDispatchAuthorization;
     if(action!=="confirm" || !claim || !dispatch || claim.sessionId!==session.id || dispatch.sessionId!==session.id ||
@@ -146,7 +148,7 @@ export async function dispatchBookingChannelAction(token:string,action:BookingCh
     const dispatchAuthorization={...dispatch,candidate:parseSecretariatTestDecision(dispatch.candidate),
       confirmation:snapshotSecretariatBookingDispatch(dispatch.confirmation),request:new Request(dispatch.request.url,{headers:new Headers(dispatch.request.headers)})};
     if(expected.action!=="confirm" || candidate.grantId!==session.bindingId || candidate.workspaceId!==session.workspaceId ||
-      candidate.organizerId!==session.organizerId || candidate.appointmentTypeId!==session.assignmentId ||
+      candidate.publicationId!==session.publicationId || candidate.organizerId!==session.organizerId || candidate.appointmentTypeId!==session.assignmentId ||
       crmPayloadDigest(candidate)!==crmPayloadDigest(dispatchAuthorization.candidate) ||
       crmPayloadDigest(expected)!==crmPayloadDigest(snapshotSecretariatBookingDispatch(claim.confirmation)) ||
       crmPayloadDigest(expected)!==crmPayloadDigest(dispatchAuthorization.confirmation) ||
