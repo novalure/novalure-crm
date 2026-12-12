@@ -69,6 +69,8 @@ async function adapter(session:AppSession,provider:BookingProviderName,options:B
         if(row.operationId!==effect.operationId||!invitation||invitation.email!==effect.email||invitation.name!==effect.name)
           throw new BookingError("BOOKING_INVITATION_CHANGED",409);
         if(pilotSessionId!==undefined){
+          if(row.secretariatMessagePolicy!=="outlook_only")
+            throw new BookingError("SECRETARIAT_MESSAGE_BINDING_REQUIRED",403);
           const facts=effect.graphFacts,rules=row.operationTarget?.rules??row.rules;
           const currentConnection=await verifyConnection(tx,fresh,{connectionId:row.connectionId,calendarId:row.calendarId,revision:row.connectionRevision});
           if(!matchesSecretariatGraphBooking(facts,{workspaceId:fresh.workspaceId,organizerId:fresh.userId,bookingId:row.id,
@@ -273,6 +275,8 @@ async function providerWrite(session:AppSession,row:BookingRecord,options:Bookin
 export async function confirmBooking(session:AppSession,id:string,options:BookingServiceOptions={}) {
   assertSecretariatRefreshAvailable(options);
   assertCrmUuid(id);const pre=await withBookingTransaction(session,async(tx,fresh)=>{await expireBookingHolds(tx,fresh,clock(options));return readBooking(tx,fresh,id);},options);
+  if(options.secretariatPilotSessionId!==undefined && pre.secretariatMessagePolicy!=="outlook_only")
+    throw new BookingError("SECRETARIAT_MESSAGE_BINDING_REQUIRED",403);
   if(pre.state!=="held")return pre;
   const c=await connection(session,pre.provider,options);matchingConnection(pre,c);const provider=await adapter(session,pre.provider,options);
   const travel=hasTravel(pre.rules)?await evaluateTravel(session,pre.kind,pre.startsAt,pre.rules,provider,options,pre):null;

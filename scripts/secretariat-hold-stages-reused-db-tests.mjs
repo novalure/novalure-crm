@@ -189,6 +189,7 @@ try {
     end $test$`);
   await client.query("revoke all on function public.synthetic_test_hold(uuid,uuid,text,uuid,uuid,text,text,bigint) from public");
   await client.query("grant execute on function public.synthetic_test_hold(uuid,uuid,text,uuid,uuid,text,text,bigint) to novalure_secretariat_booking_executor");
+  await client.query(await stage("hold_message_binding"));
   await client.query(await stage("executor_claim_hold"));
   await client.query("reset role");
   const bodyHash = (await client.query(`select encode(digest(convert_to(btrim(regexp_replace(p.prosrc,'[[:space:]]+',' ','g')),'UTF8'),'sha256'),'hex') hash
@@ -337,6 +338,32 @@ try {
   await client.query('rollback to savepoint hold_same_transaction');
   assert.equal(await issue(grant,nonce),'NONCE_DENIED',"same nonce denied");
   await client.query('reset session authorization');
+  const markerStage=await stage("message_policy");
+  await client.query(markerStage.slice(markerStage.indexOf('end $guard$;')+'end $guard$;'.length));
+  const insertBooking=async(coreKey,email)=>client.query(`insert into public.booking_reservations
+    (id,workspace_id,organizer_id,provider,kind,connection_id,connection_revision,calendar_id,title,starts_at,ends_at,
+     blocked_starts_at,blocked_ends_at,state,expires_at,rules,request_hash,idempotency_key,recipient_email)
+    select gen_random_uuid(),workspace_id,organizer_id,'microsoft','teams',connection_id,connection_revision,calendar_id,
+     title,starts_at,ends_at,starts_at,ends_at,'held',expires_at,'{}'::jsonb,'synthetic',$2,$3
+    from public.crm_secretariat_hold_message_bindings where core_key=$1 returning id,secretariat_message_policy policy`,
+    [firstHold.coreKey,coreKey,email]);
+  await client.query('savepoint wrong_recipient');
+  await assert.rejects(insertBooking(firstHold.coreKey,'other@example.invalid'),e=>e.code==='42501'&&e.message==='SECRETARIAT_MESSAGE_BINDING_MISMATCH');
+  await client.query('rollback to savepoint wrong_recipient');
+  const pilot=(await insertBooking(firstHold.coreKey,payloadFixture.email.toLowerCase())).rows[0];
+  assert.equal(pilot.policy,'outlook_only');
+  const normal=(await insertBooking(randomUUID(),payloadFixture.email.toLowerCase())).rows[0];
+  assert.equal(normal.policy,'ordinary');
+  const insertJob=(booking,kind)=>client.query(`insert into public.booking_message_jobs
+    (workspace_id,organizer_id,booking_id,booking_version,kind,template_kind,language,scheduled_for,recipient_email,template)
+    select workspace_id,organizer_id,id,1,$2,'confirmation','en',now(),recipient_email,'{}'::jsonb
+    from public.booking_reservations where id=$1`,[booking,kind]);
+  for(const kind of ['confirmation','reminder']){
+    await client.query('savepoint blocked_job');
+    await assert.rejects(insertJob(pilot.id,kind),e=>e.code==='42501'&&e.message==='SECRETARIAT_MESSAGE_JOB_DENIED');
+    await client.query('rollback to savepoint blocked_job');
+  }
+  assert.equal((await insertJob(normal.id,'confirmation')).rowCount,1);
   const missing = (await client.query(`select a.attname from pg_attribute a where a.attrelid='public.booking_channel_sessions'::regclass
     and a.attname=any($1::text[]) and not has_column_privilege('crm_website_sales_metadata_owner',a.attrelid,a.attnum,'SELECT') order by a.attname`,
     [['id','token_hash','workspace_id','organizer_id','publication_id','publication_revision','assignment_id','binding_id','relation','channel','revoked_at','expires_at']])).rows.map(r=>r.attname);

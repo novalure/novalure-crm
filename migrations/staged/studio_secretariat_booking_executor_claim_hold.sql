@@ -134,6 +134,10 @@ begin
  values(operation_id,s.workspace_id,s.organizer_id,s.id,'hold',client_key,core_key,body_hash,null,'attempting',null);
  insert into public.crm_secretariat_booking_claim_bindings(grant_id,nonce,session_id,operation_id,action,client_key,request_hash,body_hash)
  values(p_grant,p_nonce,s.id,operation_id,'hold',client_key,request_hash,body_hash);
+ insert into public.crm_secretariat_hold_message_bindings(core_key,grant_id,workspace_id,organizer_id,connection_id,
+   connection_revision,calendar_id,title,starts_at,ends_at,recipient_digest,expires_at)
+ values(claim_hold.core_key,g.id,g.workspace_id,g.organizer_id,g.connection_id,g.connection_revision,g.calendar_id,
+   g.event_title,g.selected_start,g.selected_end,recipient_hash,least(g.expires_at,n.expires_at,s.expires_at));
  if public.crm_secretariat_booking_executor_source(p_grant,p_hash,p_principal) is not true
    or public.crm_secretariat_booking_executor_organizer(p_principal,p_grant,p_hash) is not true
    or n.expires_at<=clock_timestamp() or s.expires_at<=clock_timestamp() then

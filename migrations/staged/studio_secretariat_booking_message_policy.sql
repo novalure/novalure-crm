@@ -1,7 +1,5 @@
--- DRAFT ONLY: no runtime authority, marker writer, or production activation.
--- The installer is intentionally blocked until an independently reviewed
--- writer proves grant, synthetic original, recipient and booking binding in
--- the same locked transaction, and no existing message can be in flight.
+-- Staged. Install after the private hold binding and its trigger function.
+-- Release still requires qualification of the complete hold/confirmation path.
 do $guard$
 begin
   if current_user <> session_user or to_regclass('public.booking_reservations') is null
@@ -22,16 +20,11 @@ alter table public.booking_reservations
       and secretariat_message_recipient_digest is not null and secretariat_message_recipient_digest ~ '^[a-f0-9]{64}$')
   );
 
--- No caller can create or change a binding in this draft, including a table
--- owner. A future narrow writer requires a separately reviewed replacement
--- that validates and locks the authoritative grant and this exact booking.
+-- The insert trigger derives the binding from the claimed hold's private key.
+-- Updates cannot reclassify an existing reservation.
 create function public.secretariat_message_binding_inactive() returns trigger
 language plpgsql set search_path=pg_catalog,public as $fn$
 begin
-  if tg_op='INSERT' then
-    if new.secretariat_message_policy<>'ordinary' then raise exception 'SECRETARIAT_MESSAGE_BINDING_UNAVAILABLE' using errcode='42501'; end if;
-    return new;
-  end if;
   if tg_op='DELETE' then
     if old.secretariat_message_policy<>'ordinary' then raise exception 'SECRETARIAT_MESSAGE_BINDING_IMMUTABLE' using errcode='42501'; end if;
     return old;
@@ -39,10 +32,17 @@ begin
   if (new.secretariat_message_policy,new.secretariat_message_grant_id,new.secretariat_message_recipient_digest)
       is distinct from (old.secretariat_message_policy,old.secretariat_message_grant_id,old.secretariat_message_recipient_digest)
   then raise exception 'SECRETARIAT_MESSAGE_BINDING_UNAVAILABLE' using errcode='42501'; end if;
+  if old.secretariat_message_policy='outlook_only' and
+    (new.workspace_id,new.organizer_id,new.provider,new.kind,new.connection_id,new.calendar_id,new.recipient_email,new.idempotency_key)
+    is distinct from
+    (old.workspace_id,old.organizer_id,old.provider,old.kind,old.connection_id,old.calendar_id,old.recipient_email,old.idempotency_key)
+  then raise exception 'SECRETARIAT_MESSAGE_BINDING_IMMUTABLE' using errcode='42501'; end if;
   return new;
 end $fn$;
-create trigger secretariat_message_binding_inactive before insert or update or delete on public.booking_reservations
+create trigger secretariat_message_binding_inactive before update or delete on public.booking_reservations
   for each row execute function public.secretariat_message_binding_inactive();
+create trigger secretariat_message_mark_hold before insert on public.booking_reservations
+  for each row execute function public.crm_secretariat_mark_hold_on_insert();
 revoke all on function public.secretariat_message_binding_inactive() from public,novalure_app,novalure_tenant_app;
 
 -- Defense for old application revisions: do not create or claim a CRM job

@@ -6,10 +6,9 @@ import {randomUUID} from "node:crypto";
 import path from "node:path";
 
 // Existing synthetic fixture only. All DDL/data are rolled back. The staged
-// installer is first tested unchanged. Its candidate body is then exercised
-// in the isolated transaction only: the marker is seeded before its immutable
-// trigger exists because no qualified writer exists. This is NOT a writer,
-// grant, production/RLS-release or provider-effect proof.
+// installer is first tested unchanged. A synthetic claim binding exercises the
+// reservation INSERT under the application role. A separate legacy booking
+// with an already queued job exercises the worker guard.
 const require=createRequire(import.meta.url),{Client}=require("pg"),pgCtl=require("@embedded-postgres/windows-x64").pg_ctl;
 const dir=path.resolve(".npm-cache/qa/sales-pg-Yq1OVO"),port=15439;
 const run=args=>execFileSync(pgCtl,args,{stdio:"ignore",windowsHide:true});
@@ -32,6 +31,34 @@ try {
   const cutoff=stage.indexOf("end $guard$;")+"end $guard$;".length,marker=stage.indexOf("create function public.secretariat_message_binding_inactive()");
   assert.ok(cutoff>"end $guard$;".length&&marker>cutoff);
   await client.query(stage.slice(cutoff,marker));
+  await client.query('set session authorization neondb_owner');
+  await client.query('grant crm_website_sales_metadata_owner to neondb_owner with admin false,inherit false,set true granted by current_user');
+  await client.query('grant create on schema public to crm_website_sales_metadata_owner');
+  await client.query('set local role crm_website_sales_metadata_owner');
+  await client.query(await readFile('migrations/staged/studio_secretariat_booking_hold_message_binding.sql','utf8'));
+  await client.query('reset role');await client.query('reset session authorization');
+  await client.query('savepoint test_new_hold');
+  await client.query(stage.slice(marker));
+  const coreKey=randomUUID(),email='fixture@example.invalid';
+  await client.query(`insert into crm_secretariat_hold_message_bindings
+    select $1,$2,$3,$4,$5,$6,$7,'Synthetic test',now()+interval '2 days',now()+interval '2 days 30 minutes',
+    encode(public.digest(convert_to($8,'UTF8'),'sha256'),'hex'),now()+interval '5 minutes'`,
+    [coreKey,grant.id,grant.workspace_id,grant.organizer_id,grant.connection_id,grant.connection_revision,grant.calendar_id,email]);
+  await client.query('set session authorization novalure_app');
+  await client.query("select set_config('app.tenant_id',$1,true),set_config('app.actor_id',$2,true)",[grant.workspace_id,grant.organizer_id]);
+  const insertHold=(key,address)=>client.query(`insert into booking_reservations
+    (id,workspace_id,organizer_id,provider,kind,connection_id,connection_revision,calendar_id,title,starts_at,ends_at,
+     blocked_starts_at,blocked_ends_at,state,expires_at,rules,request_hash,idempotency_key,recipient_email)
+    values(gen_random_uuid(),$1,$2,'microsoft','teams',$3,$4,$5,'Synthetic test',now()+interval '2 days',now()+interval '2 days 30 minutes',
+      now()+interval '2 days',now()+interval '2 days 30 minutes','held',now()+interval '5 minutes','{}','fixture',$6,$7)
+    returning secretariat_message_policy policy`,[grant.workspace_id,grant.organizer_id,grant.connection_id,grant.connection_revision,grant.calendar_id,key,address]);
+  await client.query('savepoint mismatch');
+  await assert.rejects(insertHold(coreKey,'wrong@example.invalid'),e=>e.code==='42501'&&e.message==='SECRETARIAT_MESSAGE_BINDING_MISMATCH');
+  await client.query('rollback to savepoint mismatch');
+  assert.equal((await insertHold(coreKey,email)).rows[0].policy,'outlook_only');
+  assert.equal((await insertHold(randomUUID(),email)).rows[0].policy,'ordinary');
+  await client.query('reset session authorization');
+  await client.query('rollback to savepoint test_new_hold');
   const restricted=randomUUID(),ordinary=randomUUID(),restrictedJob=randomUUID(),ordinaryJob=randomUUID();
   for(const booking of [restricted,ordinary])await client.query(`insert into public.booking_reservations
     (id,workspace_id,organizer_id,provider,kind,connection_id,connection_revision,calendar_id,title,starts_at,ends_at,
@@ -46,6 +73,7 @@ try {
   await client.query(`update public.booking_reservations set secretariat_message_policy='outlook_only',
     secretariat_message_grant_id=$2,secretariat_message_recipient_digest=$3 where id=$1`,[restricted,grant.id,"a".repeat(64)]);
   await client.query(stage.slice(marker));
+
   await client.query("set session authorization novalure_app");
   await client.query("select set_config('app.tenant_id',$1,true),set_config('app.actor_id',$2,true)",[grant.workspace_id,grant.organizer_id]);
   const roles=(await client.query(`select not rolsuper and not rolbypassrls and not rolcreatedb and not rolcreaterole
@@ -56,6 +84,7 @@ try {
   assert.equal(rows.find(r=>r.id===ordinary)?.policy,"ordinary");assert.equal(rows.find(r=>r.id===restricted)?.policy,"outlook_only");
   async function denied(sql,params,message) {await client.query("savepoint expected_denial");await assert.rejects(client.query(sql,params),e=>e.code==="42501"&&e.message===message);await client.query("rollback to savepoint expected_denial");}
   await denied("update public.booking_message_jobs set status='sending' where id=$1",[restrictedJob],"SECRETARIAT_MESSAGE_JOB_DENIED");
+  await denied("update public.booking_reservations set recipient_email='other@example.invalid' where id=$1",[restricted],"SECRETARIAT_MESSAGE_BINDING_IMMUTABLE");
   await denied(`insert into public.booking_message_jobs(workspace_id,organizer_id,booking_id,booking_version,kind,template_kind,language,scheduled_for,recipient_email,template)
     values($1,$2,$3,2,'confirmation','confirmation','en',now(),'synthetic@example.invalid','{}'::jsonb)`,[grant.workspace_id,grant.organizer_id,restricted],"SECRETARIAT_MESSAGE_JOB_DENIED");
   await denied("update public.booking_reservations set secretariat_message_policy='ordinary',secretariat_message_grant_id=null,secretariat_message_recipient_digest=null where id=$1",[restricted],"SECRETARIAT_MESSAGE_BINDING_UNAVAILABLE");

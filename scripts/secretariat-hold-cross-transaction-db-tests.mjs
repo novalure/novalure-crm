@@ -195,6 +195,7 @@ try {
     end $test$`);
   await client.query("revoke all on function public.synthetic_test_hold(uuid,uuid,text,uuid,uuid,text,text,bigint) from public");
   await client.query("grant execute on function public.synthetic_test_hold(uuid,uuid,text,uuid,uuid,text,text,bigint) to novalure_secretariat_booking_executor");
+  await client.query(await stage("hold_message_binding"));
   await client.query(await stage("executor_claim_hold"));
   await client.query("reset role");
   const bodyHash = (await client.query(`select encode(digest(convert_to(btrim(regexp_replace(p.prosrc,'[[:space:]]+',' ','g')),'UTF8'),'sha256'),'hex') hash
