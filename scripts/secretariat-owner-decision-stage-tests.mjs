@@ -113,7 +113,7 @@ test("session issuer draft binds signed bytes and reuses the existing budget/ses
 });
 
 test("Organizer wrapper pins gate and scope and the gate refuses RLS-enabled targets", () => {
-  for (const required of ["88a79b04fb7f677852651f964bb773fe61bb0efcf9ef5535043728455009c9c2",
+  for (const required of ["4ddb1224b35cedef33eb5fe3ac9d64d5a5ef1a37f0e81c75c831eb917bdc3217",
     "f51bb15727bb28008492d0f2b432411dcc9782fdda0d2830935655ed3c2d955e",
     "p.prosecdef", "p.provolatile='v'", "not p.proleakproof", "p.proconfig=array['search_path=pg_catalog, public']"])
     assert.ok(organizerWrapper.includes(required), `missing ${required}`);

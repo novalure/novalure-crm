@@ -15,7 +15,7 @@ begin
    or not exists(select 1 from pg_proc p where p.oid=gate and p.proowner=own and p.prosecdef and not p.proretset
      and p.prorettype='boolean'::regtype and p.proconfig=array['search_path=pg_catalog, public'] and p.prolang=(select oid from pg_language where lanname='plpgsql')
      and p.prokind='f' and p.provolatile='v' and p.proparallel='u' and not p.proleakproof and not p.proisstrict
-     and encode(public.digest(convert_to(btrim(regexp_replace(p.prosrc,'[[:space:]]+',' ','g')),'UTF8'),'sha256'),'hex')='88a79b04fb7f677852651f964bb773fe61bb0efcf9ef5535043728455009c9c2'
+     and encode(public.digest(convert_to(btrim(regexp_replace(p.prosrc,'[[:space:]]+',' ','g')),'UTF8'),'sha256'),'hex')='4ddb1224b35cedef33eb5fe3ac9d64d5a5ef1a37f0e81c75c831eb917bdc3217'
      and has_function_privilege(meta,p.oid,'EXECUTE'))
    or not exists(select 1 from pg_proc p where p.oid=scope and p.proowner=meta and p.prosecdef and not p.proretset
      and p.prorettype='boolean'::regtype and p.proconfig=array['search_path=pg_catalog, public'] and p.prolang=(select oid from pg_language where lanname='plpgsql')
@@ -40,7 +40,7 @@ begin
    or not exists(select 1 from pg_proc p where p.oid=gate and p.proowner=own and p.prosecdef and not p.proretset
      and p.prorettype='boolean'::regtype and p.proconfig=array['search_path=pg_catalog, public'] and p.prolang=(select oid from pg_language where lanname='plpgsql')
      and p.prokind='f' and p.provolatile='v' and p.proparallel='u' and not p.proleakproof and not p.proisstrict
-     and encode(public.digest(convert_to(btrim(regexp_replace(p.prosrc,'[[:space:]]+',' ','g')),'UTF8'),'sha256'),'hex')='88a79b04fb7f677852651f964bb773fe61bb0efcf9ef5535043728455009c9c2'
+     and encode(public.digest(convert_to(btrim(regexp_replace(p.prosrc,'[[:space:]]+',' ','g')),'UTF8'),'sha256'),'hex')='4ddb1224b35cedef33eb5fe3ac9d64d5a5ef1a37f0e81c75c831eb917bdc3217'
      and has_function_privilege(meta,p.oid,'EXECUTE'))
    or exists(select 1 from pg_proc p cross join lateral aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
      where p.oid=gate and a.privilege_type='EXECUTE' and a.grantee not in (own,meta))

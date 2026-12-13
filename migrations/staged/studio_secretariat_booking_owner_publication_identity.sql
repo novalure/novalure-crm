@@ -27,7 +27,7 @@ begin
        and f.proowner=t.relowner and f.prosecdef and not f.proleakproof and f.provolatile='v' and f.proparallel='u'
        and f.prorettype='boolean'::regtype and f.pronargs=4 and f.proconfig=ARRAY['search_path=pg_catalog, public']
        and f.prolang=(select oid from pg_language where lanname='plpgsql') and has_function_privilege(current_user,f.oid,'EXECUTE')
-       and encode(public.digest(convert_to(btrim(regexp_replace(f.prosrc,'[[:space:]]+',' ','g')),'UTF8'),'sha256'),'hex')='24d057ea5f2358b3890724eb3aacfd0f9546570cdb6c3f7e2975981b7a2cabd4'
+       and encode(public.digest(convert_to(btrim(regexp_replace(f.prosrc,'[[:space:]]+',' ','g')),'UTF8'),'sha256'),'hex')='6f6b312cc81362494367b2dbb8f643a96213a2b8f95ed8c9394809b092cd7bf1'
        and not exists(select 1 from aclexplode(coalesce(f.proacl,acldefault('f',f.proowner))) a where a.grantee not in(f.proowner,current_user::regrole))) then return false;end if;
  perform 1 from public.workspace_users m join public.auth_identities i on i.id=m.auth_identity_id
   join public.auth_sessions s on s.workspace_user_id=m.id and s.workspace_id=m.workspace_id and s.auth_identity_id=i.id

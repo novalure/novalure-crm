@@ -6,15 +6,15 @@ do $guard$
 declare own oid:=current_user::regrole; writer oid:=to_regrole('crm_booking_reconnect_writer_owner'); rel text;
 begin
  if current_user<>session_user or writer is null or not has_schema_privilege(current_user,'public','CREATE')
-   or not exists(select 1 from pg_roles where oid=writer and not
+   or not exists(select 1 from pg_catalog.pg_roles where oid=writer and not
      (rolcanlogin or rolinherit or rolsuper or rolbypassrls or rolcreatedb or rolcreaterole or rolreplication))
-   or exists(select 1 from pg_auth_members where member=writer)
-   or exists(select 1 from pg_roles r where r.oid not in(own,writer) and not r.rolsuper
+   or exists(select 1 from pg_catalog.pg_auth_members where member=writer)
+   or exists(select 1 from pg_catalog.pg_roles r where r.oid not in(own,writer) and not r.rolsuper
      and (pg_has_role(r.oid,writer,'MEMBER') or pg_has_role(r.oid,own,'MEMBER')))
    or pg_has_role(writer,own,'MEMBER') then
   raise exception 'BOOKING_RECONNECT_PERSONAL_INSTALLER_DENIED' using errcode='42501';end if;
  foreach rel in array array['workspace_users','auth_identities','auth_sessions','workspace_module_settings','workspaces'] loop
-  if not exists(select 1 from pg_class where oid=to_regclass('public.'||rel) and relowner=own
+  if not exists(select 1 from pg_catalog.pg_class where oid=to_regclass('public.'||rel) and relowner=own
     and not relrowsecurity and not relforcerowsecurity) then
    raise exception 'BOOKING_RECONNECT_PERSONAL_TABLE_PROFILE_DENIED' using errcode='42501';end if;
  end loop;
@@ -28,7 +28,7 @@ begin
    or p_workspace::text is distinct from current_setting('app.tenant_id',true)
    or p_actor::text is distinct from current_setting('app.actor_id',true) then return false;end if;
  lock table public.workspace_users,public.auth_identities,public.auth_sessions,public.workspace_module_settings,public.workspaces in access share mode;
- if exists(select 1 from pg_class where oid in ('public.workspace_users'::regclass,'public.auth_identities'::regclass,
+ if exists(select 1 from pg_catalog.pg_class where oid in ('public.workspace_users'::regclass,'public.auth_identities'::regclass,
    'public.auth_sessions'::regclass,'public.workspace_module_settings'::regclass,'public.workspaces'::regclass)
    and (relowner<>current_user::regrole or relrowsecurity or relforcerowsecurity)) then return false;end if;
  -- This internal-pilot role allowlist is intentionally narrower than the
@@ -57,9 +57,9 @@ begin
   execute 'revoke all on function public.crm_booking_reconnect_personal_gate(uuid,uuid,uuid) from novalure_secretariat_booking_executor';
  end if;
  grant execute on function public.crm_booking_reconnect_personal_gate(uuid,uuid,uuid) to crm_booking_reconnect_writer_owner;
- if exists(select 1 from pg_proc f cross join lateral aclexplode(coalesce(f.proacl,acldefault('f',f.proowner))) a
+ if exists(select 1 from pg_catalog.pg_proc f cross join lateral aclexplode(coalesce(f.proacl,acldefault('f',f.proowner))) a
   where f.oid='public.crm_booking_reconnect_personal_gate(uuid,uuid,uuid)'::regprocedure and a.grantee not in(f.proowner,writer))
-  or exists(select 1 from pg_roles r where r.oid not in(current_user::regrole,writer) and not r.rolsuper
+  or exists(select 1 from pg_catalog.pg_roles r where r.oid not in(current_user::regrole,writer) and not r.rolsuper
    and has_function_privilege(r.oid,'public.crm_booking_reconnect_personal_gate(uuid,uuid,uuid)','EXECUTE')) then
   raise exception 'BOOKING_RECONNECT_PERSONAL_ACL_DENIED' using errcode='42501';end if;
 end $acl$;

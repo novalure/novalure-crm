@@ -308,8 +308,12 @@ export async function confirmBooking(session:AppSession,id:string,options:Bookin
   matchingConnection(pre,c);const provider=await adapter(session,pre.provider,options,confirmedAccess);
   const travel=hasTravel(pre.rules)?await evaluateTravel(session,pre.kind,pre.startsAt,pre.rules,provider,options,pre):null;
   const claimed=await withBookingTransaction(session,async(tx,fresh)=>{
-    await bookingResourceLock(tx,fresh);await options.authorize?.(tx,fresh);await expireBookingHolds(tx,fresh,clock(options));const row=await readBooking(tx,fresh,id);
+    await bookingResourceLock(tx,fresh);
+    await options.authorize?.(tx,fresh);
+    if(pilot===undefined)await expireBookingHolds(tx,fresh,clock(options));
+    const row=await readBooking(tx,fresh,id);
     if(row.state!=="held")return {row,claimed:false};
+    if(pilot!==undefined && !(Date.parse(row.expiresAt)>clock(options)))throw new BookingError("SECRETARIAT_HOLD_EXPIRED",409);
     if(pilot!==undefined){
       if(row.secretariatMessagePolicy!=="outlook_only" || !row.recipientEmail)throw new BookingError("SECRETARIAT_MESSAGE_BINDING_REQUIRED",403);
       await assertConfirmedCalendarOpen(tx,scope(fresh),{sessionId:pilot,bookingId:row.id,recipientEmail:row.recipientEmail,

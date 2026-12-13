@@ -30,7 +30,7 @@ begin
      and f.proowner=to_regrole('crm_website_sales_metadata_owner') and f.prosecdef and not f.proleakproof
      and f.provolatile='v' and f.proparallel='u' and f.pronargs=4 and f.prorettype='jsonb'::regtype
      and f.proconfig=ARRAY['search_path=pg_catalog, public'] and f.prolang=(select oid from pg_language where lanname='plpgsql')
-     and encode(public.digest(convert_to(btrim(regexp_replace(f.prosrc,'[[:space:]]+',' ','g')),'UTF8'),'sha256'),'hex')='6f8f62248f522694fc9d37978c6a8969ec9ba425cefae739f29c75c117551588'
+     and encode(public.digest(convert_to(btrim(regexp_replace(f.prosrc,'[[:space:]]+',' ','g')),'UTF8'),'sha256'),'hex')='fc30a05c8366667eeb20e5f71b0280f3dd841b9278ea83c44f9474f48a97d11b'
      and not exists(select 1 from aclexplode(coalesce(f.proacl,acldefault('f',f.proowner))) a where a.grantee not in(f.proowner,current_user::regrole))) then return null;end if;
  result:=public.crm_secretariat_booking_owner_candidate_metadata(p_grant,actor,identity_id,p_auth_session);
  if result is null or public.crm_secretariat_booking_owner_publication_identity(ws,actor,identity_id,p_auth_session) is not true

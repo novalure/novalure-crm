@@ -16,11 +16,11 @@ begin
    or pg_has_role(to_regrole('novalure_tenant_app')::oid,meta,'MEMBER')
    or coalesce(pg_has_role(to_regrole('novalure_secretariat_booking_executor')::oid,meta,'MEMBER'),false)
    or pg_has_role(meta,own,'MEMBER')
-   or not exists(select 1 from pg_proc p where p.oid=scope and p.proowner=meta and p.prosecdef
+   or not exists(select 1 from pg_catalog.pg_proc p where p.oid=scope and p.proowner=meta and p.prosecdef
      and p.proconfig=array['search_path=pg_catalog, public'] and has_function_privilege(own,p.oid,'EXECUTE'))
  then raise exception 'SECRETARIAT_ORGANIZER_GATE_INSTALLER_REQUIRED' using errcode='42501';end if;
  foreach rel in array array['workspace_users','auth_identities','workspace_module_settings'] loop
-   if not exists(select 1 from pg_class where oid=to_regclass('public.'||rel) and relowner=own
+   if not exists(select 1 from pg_catalog.pg_class where oid=to_regclass('public.'||rel) and relowner=own
      and not relrowsecurity and not relforcerowsecurity) then
      raise exception 'SECRETARIAT_ORGANIZER_TABLE_OWNER_REQUIRED' using errcode='42501';end if;
  end loop;
@@ -34,7 +34,7 @@ begin
  -- owner/RLS DDL change between the profile check and the row locks. If the
  -- actual target has RLS at all, this BYPASS-capable owner must not be used.
  lock table public.workspace_users,public.auth_identities,public.workspace_module_settings in access share mode;
- if exists(select 1 from pg_class c where c.oid in ('public.workspace_users'::regclass,'public.auth_identities'::regclass,
+ if exists(select 1 from pg_catalog.pg_class c where c.oid in ('public.workspace_users'::regclass,'public.auth_identities'::regclass,
    'public.workspace_module_settings'::regclass)
    and (c.relowner<>current_user::regrole or c.relrowsecurity or c.relforcerowsecurity)) then return false;end if;
  -- Fixed workspace and exact organizer are independently bound by scope.
@@ -60,7 +60,7 @@ begin
    execute 'revoke all on function public.crm_secretariat_booking_organizer_gate(uuid,uuid,text,uuid) from novalure_secretariat_booking_executor';
  end if;
  grant execute on function public.crm_secretariat_booking_organizer_gate(uuid,uuid,text,uuid) to crm_website_sales_metadata_owner;
- if exists(select 1 from pg_proc p cross join lateral aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+ if exists(select 1 from pg_catalog.pg_proc p cross join lateral aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
    where p.oid=target and a.privilege_type='EXECUTE' and a.grantee not in (p.proowner,meta)) then
    raise exception 'SECRETARIAT_ORGANIZER_GATE_ACL_DENIED' using errcode='42501';end if;
 end $acl$;

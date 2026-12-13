@@ -21,7 +21,7 @@ begin
      and f.proowner=identity_owner and f.prosecdef and not f.proleakproof and f.provolatile='v' and f.proparallel='u'
      and f.prorettype='boolean'::regtype and f.pronargs=4 and f.proconfig=ARRAY['search_path=pg_catalog, public']
      and f.prolang=(select oid from pg_language where lanname='plpgsql')
-     and encode(public.digest(convert_to(btrim(regexp_replace(f.prosrc,'[[:space:]]+',' ','g')),'UTF8'),'sha256'),'hex')='65c0dd5c18e785557fe1f12ca709986d0cc8a4dd056ea6730b3b3286bf62b04d'
+     and encode(public.digest(convert_to(btrim(regexp_replace(f.prosrc,'[[:space:]]+',' ','g')),'UTF8'),'sha256'),'hex')='bae557b287239db9f30a0e0f722f33ffa13ca411c32958a0cef52b10f147d5c9'
      and has_function_privilege(meta,f.oid,'EXECUTE')
      and not exists(select 1 from aclexplode(coalesce(f.proacl,acldefault('f',f.proowner))) a where a.grantee not in(f.proowner,meta))) then
   raise exception 'SECRETARIAT_OWNER_PUBLICATION_PROFILE_DENIED' using errcode='42501';end if;

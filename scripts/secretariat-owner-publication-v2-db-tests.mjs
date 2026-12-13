@@ -689,6 +689,7 @@ try {
       await client.query("select set_config('app.actor_id',$1,true),set_config('app.tenant_id',$2,true)",[g.organizer_id,g.workspace_id]);};
     substitute('db/tenant-client',{withTenantTransaction:async(s,run)=>{assert.deepEqual(s,scope);await bookingLogin();return run(tx);}});
     substitute('booking/repository',{withBookingTransaction:async(s,run)=>{assert.deepEqual(s,ownerSession);await bookingLogin();return run(tx,s);}});
+    let revokeAfterDispatch=false;
     const refreshBody={connectionId:g.connection_id,connectionRevision:Number(g.connection_revision),refreshAttemptId:refreshAttempt,startGrantId:refreshGrant};
     const refreshRequest={action:'refresh_start',body:refreshBody};
     substitute('booking/secretariat-executor-transaction',{
@@ -699,7 +700,11 @@ try {
       bindInvitationDispatch:async(input,s,b,o,facts)=>{assert.equal(s,channel);assert.equal(b,bookingId);await client.query('reset session authorization');
         const fresh=await confirmationNonce(),hash=require('../src/lib/crm-command.ts').crmPayloadDigest(facts);
         assert.equal((await tx.queryOne('select public.crm_secretariat_bind_dispatch($1,$2,$3,$4,$5,$6,$7,$8,$9) ok',
-          [principal,grant,result.decisionHash,s,b,o,fresh[4],hash,createHash('sha256').update(confirmRequest).digest('hex')])).ok,true);}
+          [principal,grant,result.decisionHash,s,b,o,fresh[4],hash,createHash('sha256').update(confirmRequest).digest('hex')])).ok,true);
+        if(revokeAfterDispatch){
+          await client.query('reset session authorization');
+          await client.query('update public.crm_studio_source_grants set revoked_at=clock_timestamp() where id=$1',[source]);
+        }}
     });
     const connections=require('../src/lib/booking/connections.ts');
     const encrypted=connections.encryptBookingTokens(scope,'microsoft',{accessToken:'expired',refreshToken:'fixture'});
@@ -724,6 +729,15 @@ try {
     const {confirmBooking}=require('../src/lib/booking/service.ts');
     await assert.rejects(confirmBooking(ownerSession,bookingId,{now:options.now}),{code:'SECRETARIAT_CONFIRMATION_REQUIRED'});
     assert.deepEqual([rotations,writes],[0,0]);
+    await client.query('savepoint before_revocation_case');
+    revokeAfterDispatch=true;
+    const denied=await confirmBooking(ownerSession,bookingId,options);
+    assert.notEqual(denied.state,'confirmed');
+    assert.equal(writes,0,'revoked source must prevent Outlook dispatch');
+    assert.equal(rotations,1);
+    await client.query('rollback to savepoint before_revocation_case');
+    revokeAfterDispatch=false;
+    rotations=0;
     for(let i=0;i<2;i++){const record=await confirmBooking(ownerSession,bookingId,options);assert.equal(record.state,'confirmed',(await tx.queryOne('select error_code from booking_operations where id=$1',[record.operationId]))?.error_code);assert.equal(record.providerEventId,'fixture-event');}
     assert.deepEqual([rotations,writes],[1,1]);
     assert.equal((await tx.queryOne('select count(*)::int n from booking_message_jobs where booking_id=$1',[bookingId])).n,0);

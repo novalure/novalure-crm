@@ -45,6 +45,11 @@ begin
      and encode(public.digest(convert_to(lower(target.email collate "C"),'UTF8'),'sha256'),'hex')=p_recipient_hash
    for share of a,d,b,s,held,confirmation,r,target,receipt;
  if not found then return false;end if;
+ -- Revalidate the live source binding and hold its authority rows through transport.
+ if public.crm_lock_studio_service_source_grant(g.principal_id,g.source_grant_id,g.receiver_deployment_id,g.receiver_revision) is not true
+   or public.crm_studio_source_transfer_matches(g.principal_id,g.source_grant_id,g.workspace_id,g.project_id,g.original_operation_id,
+     g.original_revision,g.original_payload_hash,g.original_lead_id,g.original_submission_id,g.receiver_deployment_id,g.receiver_revision,'test',g.original_accepted_at) is not true
+ then return false;end if;
  if g.not_before>clock_timestamp() or g.expires_at<=clock_timestamp() or g.session_deadline<=clock_timestamp() then return false;end if;
  return g.receipt_deadline>clock_timestamp() and public.crm_secretariat_confirmed_booking(p_session,p_booking,p_recipient_hash);
 exception when insufficient_privilege then return false;

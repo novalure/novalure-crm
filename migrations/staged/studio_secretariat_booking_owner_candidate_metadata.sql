@@ -41,7 +41,7 @@ begin
       and f.proowner=t.relowner and f.prosecdef and not f.proleakproof and f.provolatile='v' and f.proparallel='u'
       and f.prorettype='boolean'::regtype and f.pronargs=6 and f.proconfig=ARRAY['search_path=pg_catalog, public']
       and f.prolang=(select oid from pg_language where lanname='plpgsql') and has_function_privilege(current_user,f.oid,'EXECUTE')
-      and encode(public.digest(convert_to(btrim(regexp_replace(f.prosrc,'[[:space:]]+',' ','g')),'UTF8'),'sha256'),'hex')='64a25cd78961a5b47b9b69e67952b49288425c21ba5fae13e7c3881756b8fa75'
+      and encode(public.digest(convert_to(btrim(regexp_replace(f.prosrc,'[[:space:]]+',' ','g')),'UTF8'),'sha256'),'hex')='b6fb3a9d4d931f3aa747e06d1038c1d7e0123d48713a7b7ce8f9ca5e1852a689'
       and not exists(select 1 from aclexplode(coalesce(f.proacl,acldefault('f',f.proowner))) acl where acl.grantee not in(f.proowner,current_user::regrole)))
    or public.crm_secretariat_booking_owner_organizer_gate(g.id,p_owner,p_identity,p_session,g.organizer_id,g.organizer_name) is not true
    or public.crm_lock_studio_service_source_grant(g.principal_id,g.source_grant_id,g.receiver_deployment_id,g.receiver_revision) is not true
