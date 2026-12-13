@@ -8,7 +8,7 @@ import { readSavedBookingGrant } from "./channel-bindings";
 import { bookingChannelError, bookingChannelJson, dispatchTrustedBookingTool } from "./channel-http";
 import { trustedStudioBookingKind } from "./channels";
 import { lookupBookingPublication, publicationUuid } from "./publication";
-import { verifyStudioChannelEnquiry } from "./studio-channel";
+import { readStudioChannelCase } from "./studio-channel";
 import { websiteSalesWorkspaceId } from "@/lib/website-sales-ingestion";
 import { BookingError } from "./types";
 
@@ -44,7 +44,8 @@ export async function receiveSecretariatDecision(request: Request) {
       requiredClaims: ["sub","jti","iat","nbf","exp"], maxTokenAge: "2 minutes",
     }).catch(denied);
 
-    const relation = await verifyStudioChannelEnquiry(input.enquiry);
+    const { relation, projectId: caseProject } = await readStudioChannelCase(input.enquiry);
+    if (!caseProject) denied();
     const publication = await lookupBookingPublication(process.env.STUDIO_BOOKING_PUBLIC_ID ?? "");
     if (publication.workspaceId !== websiteSalesWorkspaceId || !publication.config.enabled || !publication.config.channels.chat) denied();
     const assignments = publication.config.assignments.filter(a => a.kind === "teams" && a.provider === "microsoft");
@@ -54,13 +55,11 @@ export async function receiveSecretariatDecision(request: Request) {
       const row = await tx.queryOne<{ config: unknown }>(
         `select b.config from public.secretariat_booking_callers c
          join public.bots b on b.workspace_id=c.workspace_id and b.project_id=c.project_id and b.id=c.bot_id
-         join public.leads l on l.workspace_id=c.workspace_id and l.project_id=c.project_id and l.id=$8::uuid
-         join public.studio_enquiry_transfers t on t.workspace_id=l.workspace_id and t.lead_id=l.id
          where c.workspace_id=$1 and c.organizer_id=$2 and c.assignment_id=$3 and c.public_id=$4
            and c.oidc_project_id=$5 and c.subject=$6 and c.channel='webchat' and c.enabled
-           and c.expires_at>clock_timestamp() and t.operation_id=$7 and t.state='accepted'`,
+           and c.expires_at>clock_timestamp() and c.project_id=$7`,
         [publication.workspaceId, assignment.organizerId, assignment.id, publication.config.publicId,
-          projectId, claims.sub, relation.sourceId, relation.leadId]);
+          projectId, claims.sub, caseProject]);
       const grant = readSavedBookingGrant(row?.config,"chat");
       if (grant.publicId !== publication.config.publicId || !grant.typeIds.includes(assignment.id)) denied();
     };

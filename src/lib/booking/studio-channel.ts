@@ -131,24 +131,28 @@ export function verifyStudioChannelSignature(raw: string, headers: Headers, secr
   return expected.length === supplied.length && timingSafeEqual(expected, supplied);
 }
 
-export async function verifyStudioChannelEnquiry(proof: unknown, options: BookingChannelOptions = {}) {
+export async function readStudioChannelCase(proof: unknown, options: BookingChannelOptions = {}) {
   const input = proof && typeof proof === "object" && !Array.isArray(proof) ? proof as Record<string, unknown> : {};
   if (Object.keys(input).length !== 4 || !uuid.test(String(input.operationId ?? "")) || !Number.isSafeInteger(input.revision) ||
       !/^[a-f0-9]{64}$/.test(String(input.payloadHash ?? "")) || !/^NL-[A-F0-9]{8}$/.test(String(input.crmReference ?? ""))) throw new BookingError("BOOKING_ENQUIRY_DENIED", 403);
   return withTenantTransaction({ actorId: websiteSalesActorId, workspaceId: websiteSalesWorkspaceId }, async tx => {
     const actor = await tx.queryOne<{ active: boolean }>("select status='active' as active from workspace_users where id=$1::uuid and workspace_id=$2::uuid", [websiteSalesActorId, websiteSalesWorkspaceId]);
     if (!actor?.active) throw new BookingError("BOOKING_ENQUIRY_DENIED", 403);
-    const row = await tx.queryOne<{ leadId: string; contactId: string | null }>(
-      `select transfer.lead_id as "leadId",lead.contact_id as "contactId"
+    const row = await tx.queryOne<{ leadId: string; contactId: string | null; projectId: string | null }>(
+      `select transfer.lead_id as "leadId",lead.contact_id as "contactId",lead.project_id as "projectId"
        from public.studio_enquiry_transfers transfer
        join public.leads lead on lead.id=transfer.lead_id and lead.workspace_id=transfer.workspace_id
        where transfer.workspace_id=$1::uuid and transfer.operation_id=$2::uuid and transfer.revision=$3
          and transfer.payload_hash=$4 and transfer.reference=$5 and transfer.state='accepted'`,
       [websiteSalesWorkspaceId, input.operationId, input.revision, input.payloadHash, input.crmReference]);
     if (!row) throw new BookingError("BOOKING_ENQUIRY_DENIED", 403);
-    return { source: "studio_handoff" as const, sourceId: input.operationId as string,
-      leadId: row.leadId, ...(row.contactId ? { contactId: row.contactId } : {}) };
+    return { projectId: row.projectId, relation: { source: "studio_handoff" as const, sourceId: input.operationId as string,
+      leadId: row.leadId, ...(row.contactId ? { contactId: row.contactId } : {}) } };
   }, options);
+}
+
+export async function verifyStudioChannelEnquiry(proof: unknown, options: BookingChannelOptions = {}) {
+  return (await readStudioChannelCase(proof, options)).relation;
 }
 
 /** Server-signed Studio visitor gateway; the browser never supplies a tenant or CRM relationship. */
