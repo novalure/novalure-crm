@@ -42,7 +42,23 @@ begin
       and encode(public.digest(convert_to(btrim(regexp_replace(pg_get_expr(x.polqual,x.polrelid),'[[:space:]]+',' ','g')),'UTF8'),'sha256'),'hex')='27eeea47dad20a6efb3372d8a272590ad383f7668f5f360485952e7779020da3'),false)) then
   raise exception 'SECRETARIAT_OWNER_PUBLICATION_EXISTING_PROFILE_DENIED' using errcode='42501';end if;
  -- Awaiting independent exact existing-policy/column-ACL pinning and tests.
- raise exception 'SECRETARIAT_OWNER_PUBLICATION_NOT_QUALIFIED' using errcode='42501';
+ -- Exact direct, non-delegable predecessor grants made by the table owner.
+ if session_user <> 'neondb_owner' or current_database() <> 'neondb'
+    or exists (select 1 from pg_catalog.pg_class c
+      cross join lateral pg_catalog.aclexplode(c.relacl) g
+      where c.oid='public.booking_publications'::regclass and g.grantee in (0,meta))
+    or exists (select 1 from pg_catalog.pg_attribute a
+      cross join lateral pg_catalog.aclexplode(a.attacl) g
+      where a.attrelid='public.booking_publications'::regclass and a.attnum>0 and not a.attisdropped
+        and g.grantee in (0,meta) and (g.grantee<>meta or g.grantor<>current_user::regrole
+          or g.is_grantable or not ((g.privilege_type='SELECT' and a.attname in ('config','enabled','id','revision','workspace_id'))
+            or (g.privilege_type='UPDATE' and a.attname='id'))))
+    or (select count(*) from pg_catalog.pg_attribute a
+      cross join lateral pg_catalog.aclexplode(a.attacl) g
+      where a.attrelid='public.booking_publications'::regclass and a.attnum>0 and not a.attisdropped
+        and g.grantee=meta) <> 6 then
+  raise exception 'SECRETARIAT_OWNER_PUBLICATION_ACL_PROFILE_DENIED' using errcode='42501';
+ end if;
 end $guard$;
 
 do $policies$
