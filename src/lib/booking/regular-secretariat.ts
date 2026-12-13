@@ -2,7 +2,7 @@ import "server-only";
 import { verifyVercelOidcToken } from "@vercel/oidc";
 import { CRM_MACHINE_ISSUER, CRM_MACHINE_OWNER_ID, CRM_MACHINE_PROJECT_ID, getCrmMachineBearer } from "@/lib/crm-machine-auth";
 import { crmPayloadDigest } from "@/lib/crm-command";
-import { withTenantTransaction } from "@/lib/db/tenant-client";
+import { withTenantTransaction, type TenantTransaction } from "@/lib/db/tenant-client";
 import { readKnowledgeJson } from "@/lib/knowledge-center/http";
 import { readSavedBookingGrant } from "./channel-bindings";
 import { bookingChannelError, bookingChannelJson, dispatchTrustedBookingTool } from "./channel-http";
@@ -50,7 +50,7 @@ export async function receiveSecretariatDecision(request: Request) {
     const assignments = publication.config.assignments.filter(a => a.kind === "teams" && a.provider === "microsoft");
     if (assignments.length !== 1) denied();
     const [assignment] = assignments;
-    const authorize = async () => withTenantTransaction({ workspaceId: publication.workspaceId, actorId: assignment.organizerId }, async tx => {
+    const checkGrant = async (tx: TenantTransaction) => {
       const row = await tx.queryOne<{ config: unknown }>(
         `select b.config from public.secretariat_booking_callers c
          join public.bots b on b.workspace_id=c.workspace_id and b.project_id=c.project_id and b.id=c.bot_id
@@ -63,13 +63,18 @@ export async function receiveSecretariatDecision(request: Request) {
           projectId, claims.sub, relation.sourceId, relation.leadId]);
       const grant = readSavedBookingGrant(row?.config,"chat");
       if (grant.publicId !== publication.config.publicId || !grant.typeIds.includes(assignment.id)) denied();
-    });
-    await authorize();
+    };
+    await withTenantTransaction({ workspaceId: publication.workspaceId, actorId: assignment.organizerId }, checkGrant);
     const authority = { workspaceId: publication.workspaceId, publicId: publication.config.publicId,
       typeIds: [assignment.id], bindingId: relation.sourceId, relation };
     const binding = { expectedWorkspaceId: authority.workspaceId, expectedPublicId: authority.publicId,
       expectedBindingId: authority.bindingId, expectedChannel: "chat" as const, expectedTypeIds: authority.typeIds };
     if (await trustedStudioBookingKind(command.token, relation, { trustedBinding: binding }) !== "teams") denied();
-    return bookingChannelJson(await dispatchTrustedBookingTool(request,"chat",authority,command,{ authorize }));
+    return bookingChannelJson(await dispatchTrustedBookingTool(request,"chat",authority,command,{
+      async authorize(tx, fresh) {
+        if (fresh.workspaceId !== publication.workspaceId || fresh.userId !== assignment.organizerId) denied();
+        await checkGrant(tx);
+      },
+    }));
   } catch (error) { return bookingChannelError(error); }
 }
