@@ -3,6 +3,7 @@
  * A missing reply cannot release a claim. Only reconcile its transaction. */
 export async function consumeInvitationClaim(
   capability: string | undefined, grantId: string, binding: string, proofExpiry: number,
+  authorizeEffect: () => Promise<void>,
   transport: typeof fetch = fetch,
 ): Promise<void> {
   const unavailable = () => new Error("SECRETARIAT_EXTERNAL_CLAIM_UNCONFIRMED");
@@ -25,6 +26,10 @@ export async function consumeInvitationClaim(
     if (response.status !== 200 && response.status !== 201) throw unavailable();
     const result = await response.json();
     if (result.pathname !== path || Math.min(expiry, proofExpiry) <= Date.now()) throw unavailable();
+    // The SQL session/receipt may have expired while the marker was committed.
+    // A denial leaves the marker consumed and never opens a replacement claim.
+    await authorizeEffect();
+    if (Math.min(expiry, proofExpiry) <= Date.now()) throw unavailable();
   } catch {
     // Transport errors may contain the capability URL. Never propagate them.
     throw unavailable();

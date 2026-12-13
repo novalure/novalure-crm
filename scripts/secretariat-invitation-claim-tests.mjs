@@ -23,7 +23,8 @@ test("isolated create-only transport fences concurrent dispatch, revocation and 
       catch (error) { if (error.code === "EEXIST") return new Response(null, { status: 409 }); throw error; }
       return Response.json({ pathname }, { status: 201 });
     }
-    return { put, claim: (binding = digest, transport = put, expiry = Date.now() + 30000) => consumeInvitationClaim(config, grant, binding, expiry, transport) };
+    return { put, claim: (binding = digest, transport = put, expiry = Date.now() + 30000, authorize = async () => {}) =>
+      consumeInvitationClaim(config, grant, binding, expiry, authorize, transport) };
   }
   try {
     const active = fixture();
@@ -41,5 +42,22 @@ test("isolated create-only transport fences concurrent dispatch, revocation and 
     const uncertain = fixture();
     await assert.rejects(uncertain.claim(digest, async () => { await uncertain.put(); throw Error("lost reply"); }));
     await assert.rejects(uncertain.claim());
+    const expiringSession = fixture();
+    let sessionClock = 100;
+    const authorize = async () => { if (sessionClock >= 101) throw Error("session expired"); };
+    await authorize();
+    let graphCalls = 0;
+    async function confirm() {
+      await expiringSession.claim(digest, async () => {
+        const reply = await expiringSession.put();
+        sessionClock = 101;
+        return reply;
+      }, Date.now() + 30000, authorize);
+      graphCalls++;
+    }
+    await assert.rejects(confirm());
+    sessionClock = 100;
+    await assert.rejects(confirm());
+    assert.equal(graphCalls, 0);
   } finally { await rm(dir, { recursive: true }); }
 });
