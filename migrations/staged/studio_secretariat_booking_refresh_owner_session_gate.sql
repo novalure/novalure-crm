@@ -28,7 +28,7 @@ begin
   or p_owner is null or p_session is null or p_workspace::text is distinct from current_setting('app.tenant_id',true)
   or p_owner::text is distinct from current_setting('app.actor_id',true) then return null;end if;
  lock table public.workspace_users,public.auth_identities,public.auth_sessions,public.workspaces in access share mode;
- if exists(select 1 from pg_class where oid in ('public.workspace_users'::regclass,'public.auth_identities'::regclass,
+ if exists(select 1 from pg_catalog.pg_class where oid in ('public.workspace_users'::regclass,'public.auth_identities'::regclass,
    'public.auth_sessions'::regclass,'public.workspaces'::regclass)
    and (relowner<>current_user::regrole or relrowsecurity or relforcerowsecurity)) then return null;end if;
  select s.expires_at into deadline from public.workspace_users u join public.auth_identities i on i.id=u.auth_identity_id

@@ -23,7 +23,7 @@ begin
    or public.crm_secretariat_session_review_owner_scope(p_principal,p_review,p_booking,p_hash,p_session,p_operation,p_owner,p_identity) is not true
  then return false;end if;
  lock table public.workspace_users,public.auth_identities in access share mode;
- if exists(select 1 from pg_class where oid in('public.workspace_users'::regclass,'public.auth_identities'::regclass)
+ if exists(select 1 from pg_catalog.pg_class where oid in('public.workspace_users'::regclass,'public.auth_identities'::regclass)
    and (relowner<>current_user::regrole or relrowsecurity or relforcerowsecurity)) then return false;end if;
  -- Restrict to a current human workspace owner/admin whose role also makes the
  -- existing project-access check true. These rows remain locked to commit.

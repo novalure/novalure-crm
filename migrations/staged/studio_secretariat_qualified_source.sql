@@ -63,7 +63,7 @@ begin
    or receipt.response->'receipt'->>'commandDigest' is distinct from receipt.request_hash
    or receipt.response->'receipt'->>'leadVersion' is distinct from ((c->>'expectedLeadVersion')::bigint+1)::text
    then return false;end if;
- if not exists(select 1 from pg_trigger t join pg_proc p on p.oid=t.tgfoid
+ if not exists(select 1 from pg_catalog.pg_trigger t join pg_catalog.pg_proc p on p.oid=t.tgfoid
    where t.tgrelid='public.crm_command_receipts'::regclass and t.tgname='crm_immutable_guard'
    and not t.tgisinternal and t.tgtype=58 and t.tgenabled in ('O','A')
    and p.oid=to_regprocedure('public.crm_reject_immutable_mutation()')

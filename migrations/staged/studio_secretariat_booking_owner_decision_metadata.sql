@@ -83,11 +83,11 @@ begin
      and c.email~'^[^@<>]+@[^@<>]+[.][^@<>]+$' for share of t,c;
  if not found or encode(public.digest(convert_to(recipient_email,'UTF8'),'sha256'),'hex') is distinct from g.test_recipient_digest
    or g.expires_at<=clock_timestamp() then raise exception 'SECRETARIAT_DECISION_DENIED' using errcode='42501';end if;
- if not exists(select 1 from pg_proc f join pg_class t on t.oid='public.workspace_users'::regclass
+ if not exists(select 1 from pg_catalog.pg_proc f join pg_catalog.pg_class t on t.oid='public.workspace_users'::regclass
     where f.oid=to_regprocedure('public.crm_secretariat_booking_owner_organizer_gate(uuid,uuid,uuid,uuid,uuid,text)')
       and f.proowner=t.relowner and f.prosecdef and not f.proleakproof and f.provolatile='v' and f.proparallel='u'
       and f.prorettype='boolean'::regtype and f.pronargs=6 and f.proconfig=ARRAY['search_path=pg_catalog, public']
-      and f.prolang=(select oid from pg_language where lanname='plpgsql') and has_function_privilege(current_user,f.oid,'EXECUTE')
+      and f.prolang=(select oid from pg_catalog.pg_language where lanname='plpgsql') and has_function_privilege(current_user,f.oid,'EXECUTE')
       and encode(public.digest(convert_to(btrim(regexp_replace(f.prosrc,'[[:space:]]+',' ','g')),'UTF8'),'sha256'),'hex')='b6fb3a9d4d931f3aa747e06d1038c1d7e0123d48713a7b7ce8f9ca5e1852a689'
       and not exists(select 1 from aclexplode(coalesce(f.proacl,acldefault('f',f.proowner))) acl where acl.grantee not in(f.proowner,current_user::regrole)))
    or public.crm_secretariat_booking_owner_organizer_gate(g.id,p_owner,p_identity,p_session,g.organizer_id,g.organizer_name) is not true

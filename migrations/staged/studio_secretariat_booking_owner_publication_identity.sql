@@ -22,11 +22,11 @@ begin
    or p_owner is null or p_identity is null or p_session is null
    or p_workspace::text is distinct from current_setting('app.tenant_id',true)
    or p_owner::text is distinct from current_setting('app.actor_id',true)
-   or not exists(select 1 from pg_proc f join pg_class t on t.oid='public.auth_identities'::regclass
+   or not exists(select 1 from pg_catalog.pg_proc f join pg_catalog.pg_class t on t.oid='public.auth_identities'::regclass
      where f.oid=to_regprocedure('public.crm_secretariat_booking_owner_disabled_gate(uuid,uuid,uuid,uuid)')
        and f.proowner=t.relowner and f.prosecdef and not f.proleakproof and f.provolatile='v' and f.proparallel='u'
        and f.prorettype='boolean'::regtype and f.pronargs=4 and f.proconfig=ARRAY['search_path=pg_catalog, public']
-       and f.prolang=(select oid from pg_language where lanname='plpgsql') and has_function_privilege(current_user,f.oid,'EXECUTE')
+       and f.prolang=(select oid from pg_catalog.pg_language where lanname='plpgsql') and has_function_privilege(current_user,f.oid,'EXECUTE')
        and encode(public.digest(convert_to(btrim(regexp_replace(f.prosrc,'[[:space:]]+',' ','g')),'UTF8'),'sha256'),'hex')='6f6b312cc81362494367b2dbb8f643a96213a2b8f95ed8c9394809b092cd7bf1'
        and not exists(select 1 from aclexplode(coalesce(f.proacl,acldefault('f',f.proowner))) a where a.grantee not in(f.proowner,current_user::regrole))) then return false;end if;
  perform 1 from public.workspace_users m join public.auth_identities i on i.id=m.auth_identity_id

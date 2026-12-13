@@ -21,7 +21,7 @@ do $guard$ begin
     and l.lanname='plpgsql' and f.proconfig=array['search_path=pg_catalog, public']::text[]
     and has_function_privilege(current_user,f.oid,'EXECUTE')
     and encode(public.digest(convert_to(btrim(regexp_replace(f.prosrc,'[[:space:]]+',' ','g')),'UTF8'),'sha256'),'hex')
-     ='177b5e1f78d4ed8a0d096bb830ab5df7e80c506e4abfc3a6774062e11856e6a6'
+     ='060330608926a0e4f0f1c46d6848bf916d704c4e95054b55b3fe926e01be09d4'
     and not exists(select 1 from aclexplode(coalesce(f.proacl,acldefault('f',f.proowner))) a where a.grantee not in(f.proowner,current_user::regrole)))
   or to_regclass('public.crm_secretariat_booking_refresh_attempts') is null then
   raise exception 'BOOKING_REFRESH_OWNER_LIST_INSTALLER_DENIED' using errcode='42501';end if;

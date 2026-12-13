@@ -17,7 +17,7 @@ do $guard$ begin
     and not f.proretset and f.pronargdefaults=0 and f.provariadic=0 and l.lanname='plpgsql'
     and f.proconfig=array['search_path=pg_catalog, public']::text[] and has_function_privilege(current_user,f.oid,'EXECUTE')
     and encode(public.digest(convert_to(btrim(regexp_replace(f.prosrc,'[[:space:]]+',' ','g')),'UTF8'),'sha256'),'hex')
-     ='177b5e1f78d4ed8a0d096bb830ab5df7e80c506e4abfc3a6774062e11856e6a6'
+     ='060330608926a0e4f0f1c46d6848bf916d704c4e95054b55b3fe926e01be09d4'
     and not exists(select 1 from aclexplode(coalesce(f.proacl,acldefault('f',f.proowner))) a where a.grantee not in(f.proowner,current_user::regrole)))
   or not exists(select 1 from pg_proc f join pg_language l on l.oid=f.prolang
    where f.oid='public.crm_booking_refresh_owner_list(uuid,uuid,uuid)'::regprocedure and f.proowner=current_user::regrole
