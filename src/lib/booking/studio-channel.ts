@@ -1,3 +1,4 @@
+import { forwardConfirmedStudioDecision } from "./forward-secretariat";
 import "server-only";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { isIP } from "node:net";
@@ -179,6 +180,18 @@ export async function handleStudioBookingChannelRequest(request: Request, option
     const binding: BookingChannelOptions = { ...options, trustedBinding: {
       expectedChannel: "chat", expectedWorkspaceId: websiteSalesWorkspaceId, expectedPublicId: publicId,
       expectedBindingId: relation.sourceId, expectedTypeIds: authority.typeIds } };
+    // The Studio request was signed and the original enquiry was reloaded above.
+    // Once delegated, an ambiguous worker result must never fall back to local confirm.
+    const host = env.SECRETARIAT_BOOKING_WORKER_HOST;
+    if (host && ["confirm","reschedule","cancel"].includes(String(body.operation))) {
+      const command = body.payload as Record<string, unknown>;
+      if (typeof command.token !== "string") throw new BookingError("INVALID_BOOKING_CHANNEL_OPERATION");
+      if (await trustedStudioBookingKind(command.token, relation, binding) === "teams") {
+        await forwardConfirmedStudioDecision(host, body.enquiry, { ...command, operation: body.operation });
+        return bookingChannelJson(await dispatchTrustedBookingTool(scopedRequest, "chat", authority,
+          { operation: "status", bookingId: command.bookingId, token: command.token }, options));
+      }
+    }
     if (body.operation === "session") {
       const payload = { ...(body.payload as Record<string, unknown>) }, initialDate = payload.initialDate, findNext = payload.findNext;
       if (initialDate !== undefined && (typeof initialDate !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(initialDate) || !Number.isFinite(Date.parse(`${initialDate}T12:00:00Z`)) || new Date(`${initialDate}T12:00:00Z`).toISOString().slice(0, 10) !== initialDate) || findNext !== undefined && (typeof findNext !== "boolean" || initialDate === undefined)) throw new BookingError("INVALID_DATE");
