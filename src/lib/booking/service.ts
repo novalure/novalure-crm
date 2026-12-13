@@ -18,7 +18,7 @@ import { resolveBookingPropertyLocation } from "./property-locations";
 import { authorizeSecretariatInvitationEffect, claimSecretariatInvitationAttempt } from "./secretariat-booking-effect";
 import { bindInvitationDispatch, type SignedDispatchAuthorization } from "./secretariat-executor-transaction";
 import { matchesSecretariatGraphBooking } from "./secretariat-graph-facts";
-import { consumeInvitationClaim } from "./secretariat-invitation-claim";
+import { claimPilotInvitation } from "./secretariat-pilot-claim";
 export type BookingServiceOptions = TenantTransactionOptions & {
   providerFactory?: BookingProviderFactory; now?:()=>number;
   connectionResolver?:(scope:TenantScope,provider:BookingProviderName)=>Promise<{connectionId:string;calendarId:string;revision:number}>;
@@ -99,11 +99,10 @@ async function adapter(session:AppSession,provider:BookingProviderName,options:B
       const verified = receipt;
       if (!verified) throw new BookingProviderError("secretariat_dispatch_proof_required", "rejected");
       return write(async () => {
-        await authorizeSecretariatInvitationEffect(tx, pilotSessionId, effect);
         // This secret is provisioned only for a store outside ALL runtime
         // management, OIDC and broad store credentials. Never use a CRM store.
-        await consumeInvitationClaim(process.env.SECRETARIAT_INVITATION_CLAIM, verified.grantId, verified.binding, verified.expiresAt,
-          () => authorizeSecretariatInvitationEffect(tx, pilotSessionId, effect));
+        await claimPilotInvitation(process.env.SECRETARIAT_INVITATION_PROVIDER, process.env.SECRETARIAT_INVITATION_CLAIM,
+          verified, effect.tokenDigest, () => authorizeSecretariatInvitationEffect(tx, pilotSessionId, effect, true));
       });
     },options);},
     ...(options.authorize?{beforeWrite:()=>withBookingTransaction(session,async(tx,fresh)=>{await bookingResourceLock(tx,fresh);await options.authorize!(tx,fresh);},options)}:{})};

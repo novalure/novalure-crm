@@ -1,7 +1,7 @@
 import "server-only";
 import { createHash } from "node:crypto";
 import type { TenantScope, TenantTransactionOptions } from "@/lib/db/tenant-client";
-import { getBookingCalendarAccess, invalidateBookingConnection } from "@/lib/booking/connections";
+import { assertPilotTeamsCalendar, getBookingCalendarAccess, invalidateBookingConnection } from "@/lib/booking/connections";
 import { assertBookingActivation } from "./activation";
 import { bookingRuntimeMode } from "./runtime";
 import { isBookingMessageRuntime } from "./message-runtime";
@@ -16,7 +16,7 @@ const operationProperty = "String {f0c6c55b-2cda-4365-b7d6-b5d2cd8c6d75} Name No
 type JsonObject = Record<string, unknown>;
 type CalendarAccess = Awaited<ReturnType<typeof getBookingCalendarAccess>>;
 /** Only application code constructs these options; public request bodies never supply callbacks. */
-export type BookingInvitationEffect = { bookingId: string; operationId: string; email: string; name: string; graphFacts?:SecretariatGraphFacts };
+export type BookingInvitationEffect = { bookingId: string; operationId: string; email: string; name: string; graphFacts?:SecretariatGraphFacts; tokenDigest?:string };
 export type BookingProviderOptions = TenantTransactionOptions & {
   beforeWrite?:()=>Promise<void>;
   /** Reserved server-side pilot: permit only a guarded Microsoft invitation create. */
@@ -99,7 +99,7 @@ async function request(scope: TenantScope, access: CalendarAccess, url: URL, met
       const graphFacts=secretariatGraphFacts(serialized,{workspaceId:scope.workspaceId,organizerId:access.userId,calendarId:access.calendarId,
         connectionId:access.connectionId,connectionRevision:access.revision,accountId:access.accountId,
         bookingId:invitation.bookingId,operationId:invitation.operationId,recipientEmail:invitation.email,recipientName:invitation.name});
-      invitation=Object.freeze({...invitation,graphFacts});destination=url.toString();
+      invitation=Object.freeze({...invitation,graphFacts,tokenDigest:createHash("sha256").update(access.accessToken).digest("hex")});destination=url.toString();
     }catch{throw new BookingProviderError("secretariat_graph_invalid","rejected");}
   }
   // Ownership/etag GETs may have awaited the provider since the initial policy
@@ -130,6 +130,8 @@ async function request(scope: TenantScope, access: CalendarAccess, url: URL, met
           // executor/provider fence and organizer identity remain unqualified.
           try{await assertSecretariatMicrosoftTokenAccount(access.accessToken,access.accountId);}
           catch{throw new BookingProviderError("secretariat_account_unverified","rejected");}
+          try { await assertPilotTeamsCalendar(access.accessToken, access.calendarId); }
+          catch { throw new BookingProviderError("secretariat_calendar_unverified","rejected"); }
           if(!open)throw new BookingProviderError("secretariat_write_window_closed","rejected");
           if(recheck)await recheck();
           if(!open)throw new BookingProviderError("secretariat_write_window_closed","rejected");

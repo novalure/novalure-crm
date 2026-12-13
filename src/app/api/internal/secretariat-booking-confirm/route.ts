@@ -2,9 +2,8 @@ import { z } from "zod";
 import { bookingBody } from "../../booking/_http";
 import { getCrmMachineBearer, verifyCrmMachineToken } from "@/lib/crm-machine-auth";
 import { dispatchBookingChannelAction } from "@/lib/booking/channels";
-import { parseSecretariatTestDecision } from "@/lib/booking/secretariat-decision-contract";
+import { matchesExternalPilotDecision, parseSecretariatTestDecision } from "@/lib/booking/secretariat-decision-contract";
 import { snapshotSecretariatBookingDispatch } from "@/lib/booking/secretariat-booking-payload";
-import { snapshotSecretariatRefreshStart } from "@/lib/booking/secretariat-refresh-start-contract";
 
 export const runtime = "nodejs";
 const signed = z.strictObject({
@@ -19,7 +18,6 @@ const envelope = z.strictObject({
   confirmation: z.unknown(),
   claim: signed,
   dispatch: signed,
-  refresh: signed.extend({ start: z.unknown() }).optional(),
 });
 const reply = (status: number, body: object) => Response.json(body, {
   status, headers: { "cache-control": "private, no-store", "referrer-policy": "no-referrer" },
@@ -40,7 +38,9 @@ export async function POST(request: Request) {
     const candidate = parseSecretariatTestDecision(input.candidate);
     const confirmation = snapshotSecretariatBookingDispatch(input.confirmation);
     if (candidate.grantId !== grant || confirmation.action !== "confirm" ||
-        candidate.connectionId !== process.env.SECRETARIAT_BOOKING_CONNECTION_ID) {
+        candidate.connectionId !== process.env.SECRETARIAT_BOOKING_CONNECTION_ID ||
+        !matchesExternalPilotDecision({ candidate, confirmation, claim: input.claim, dispatch: input.dispatch },
+          process.env.SECRETARIAT_INVITATION_CLAIM, Date.now())) {
       return reply(403, { error: "booking_denied" });
     }
     const common = { request, candidate, confirmation, sessionId: input.sessionId };
@@ -49,7 +49,6 @@ export async function POST(request: Request) {
         expectedPublicId: input.publicId, expectedBindingId: grant, expectedTypeIds: [candidate.appointmentTypeId] },
       secretariatClaimAuthorization: { ...common, ...input.claim },
       secretariatDispatchAuthorization: { ...common, ...input.dispatch },
-      secretariatRefreshAuthorization: input.refresh && { ...input.refresh, request, start: snapshotSecretariatRefreshStart(input.refresh.start) },
     });
     if (!("booking" in result) || !result.booking) return reply(409, { error: "booking_unresolved" });
     return reply(200, { bookingId: confirmation.body.bookingId, state: result.booking.state });

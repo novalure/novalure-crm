@@ -63,3 +63,15 @@ end $acl$;
 
 -- The booking login may compare only its bound, signed dispatch.
 grant execute on function public.crm_secretariat_booking_check_effect(uuid,uuid,uuid,text,text) to novalure_app;
+
+-- Supply the rotation owner with the exact processing reservation's tuple
+-- only after the signed dispatch receipt and attempt have been checked.
+create function public.crm_secretariat_dispatch_calendar(p_session uuid,p_booking uuid,p_operation uuid,p_digest text,p_graph text)
+returns table(workspace uuid,actor uuid,connection uuid,revision bigint)
+language sql volatile security definer set search_path=pg_catalog,public as $bound$
+ select r.workspace_id,r.organizer_id,r.connection_id,r.connection_revision::bigint
+ from public.booking_reservations r where r.id=p_booking and r.operation_id=p_operation
+   and r.operation_kind='create' and r.state='processing'
+   and public.crm_secretariat_booking_check_effect(p_session,p_booking,p_operation,p_digest,p_graph) is true
+$bound$;
+revoke all on function public.crm_secretariat_dispatch_calendar(uuid,uuid,uuid,text,text) from public,novalure_app,novalure_tenant_app;

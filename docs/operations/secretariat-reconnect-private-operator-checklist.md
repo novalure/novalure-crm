@@ -7,6 +7,26 @@ URLs into this document, tickets, chat, logs or command output.
 
 ## Established target and limits
 
+### Single-create pilot credential evidence
+
+Before provisioning the Azure marker capability, the credential operator must
+identify the dedicated delegated Microsoft client, its callback and a pilot
+connection separate from the Sales connection upsert. Record an issuance intent
+in the independent journal before exchanging the authorization code. A missing
+or ambiguous exchange result leaves that generation blocked for reconciliation.
+Record the acknowledged generation, token expiry, account, connection revision
+and selected calendar in the private operator channel. Issue no refresh token
+for this one-off path. Derive the private token digest from that issuance and
+bind it to the same decision and one-time capability. Never log the digest.
+Before issuance of the capability, verify the journal has no unresolved attempt
+and that no competing writer can replace or revoke the generation without
+closing dispatch. A token digest alone does not establish this history.
+
+The Azure subscription Owner can perform teardown while a separate restricted
+issuer operates. The existing CRM/Evelyn workflows and current subscription
+role inventory have not established an independently runnable cleanup job for
+the test scope. Qualify its scope, owner and timed execution before allocation.
+
 - CRM Vercel team: `team_sjD78IkSicXJK6TAOR1JC7Wv`; existing project:
   `novalure-crm` (`prj_R32Okl6AHijTohvuKmryuTLjWMsk`).
 - Vercel-managed Neon organization `Vercel: Novalure`; existing project
