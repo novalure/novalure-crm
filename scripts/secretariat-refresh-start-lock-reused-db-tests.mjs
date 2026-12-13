@@ -1,0 +1,40 @@
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {generateKeyPairSync,randomUUID} from 'node:crypto';
+import {readFile} from 'node:fs/promises';
+import {createRequire} from 'node:module';
+import path from 'node:path';
+const require=createRequire(import.meta.url),{Client}=require('pg');
+const ctl=require('@embedded-postgres/windows-x64').pg_ctl,dir=path.resolve('.npm-cache/qa/sales-pg-Yq1OVO');
+const command=args=>execFileSync(ctl,args,{stdio:'ignore',windowsHide:true});
+const opt={host:'127.0.0.1',port:15439,user:'qa_admin',database:'neondb',connectionTimeoutMillis:4000};
+let started=false,client,other;
+try {
+ command(['-D',dir,'-l',path.join(dir,'postgres.log'),'-o','-h 127.0.0.1 -p 15439','-t','15','-w','start']);started=true;
+ client=new Client(opt);other=new Client(opt);await client.connect();await other.connect();
+ const f=(await client.query(`select c.workspace_id,c.user_id owner_id,c.id connection_id,c.revision from public.booking_calendar_connections c
+  where c.workspace_id='8b8d996e-5b6a-4a9d-9a8e-0b91c6b89101'::uuid and c.provider='microsoft' and c.status='connected' limit 1`)).rows[0];assert.ok(f);
+ const principal=randomUUID(),actor=randomUUID(),grant=randomUUID(),key=generateKeyPairSync('ed25519').publicKey.export({type:'spki',format:'der'}).toString('base64url');
+ await client.query('begin');await client.query("update booking_calendar_connections set encrypted_tokens='synthetic-inert-test-value' where id=$1",[f.connection_id]);await client.query('create role crm_booking_reconnect_writer_owner nologin noinherit nosuperuser nobypassrls nocreatedb nocreaterole noreplication');
+ await client.query('grant crm_booking_reconnect_writer_owner to neondb_owner with admin false,inherit false,set true');await client.query('set session authorization neondb_owner');
+ async function stage(n,stop){const s=await readFile('migrations/staged/studio_secretariat_booking_'+n+'.sql','utf8');if(stop)assert.equal(s.split(stop).length,2);await client.query(stop?s.replace(stop,'null;'):s);}
+ await stage('reconnect_connection_rights');await stage('refresh_connection_read');
+ await client.query('grant create on schema public to crm_booking_reconnect_writer_owner');await client.query('set local role crm_booking_reconnect_writer_owner');
+ await stage('refresh_attempts');
+ await stage('refresh_start_grants');
+ await stage('refresh_start_lock');
+ await client.query(`insert into public.crm_secretariat_booking_refresh_start_grants(id,workspace_id,principal_id,actor_user_id,organizer_id,connection_id,connection_revision,ciphertext_hash,start_public_key,not_before,expires_at)
+ values($1,$2,$3,$4,$5,$6,$7,encode(public.digest(convert_to('synthetic-inert-test-value','UTF8'),'sha256'),'hex'),$8,clock_timestamp()-interval '1 minute',clock_timestamp()+interval '5 minutes')`,[grant,f.workspace_id,principal,actor,f.owner_id,f.connection_id,f.revision,key]);
+ await client.query('grant execute on function public.crm_booking_refresh_start_lock(uuid,uuid,uuid,bigint,bigint) to novalure_secretariat_booking_executor');
+ await client.query('reset role');await client.query('reset session authorization');await client.query('set session authorization novalure_secretariat_booking_executor');
+ await client.query("select set_config('app.tenant_id',$1,true),set_config('app.actor_id',$2,true)",[f.workspace_id,actor]);
+ const exp=Math.floor(Date.now()/1000)+60;
+ const call=async(p=principal,c=f.connection_id,rev=f.revision,t=exp)=>(await client.query('select public.crm_booking_refresh_start_lock($1,$2,$3,$4,$5) k',[p,grant,c,rev,t])).rows[0].k;
+ await client.query('savepoint good');assert.equal(await call(),key);assert.equal(await call(randomUUID()),null);assert.equal(await call(principal,randomUUID()),null);assert.equal(await call(principal,f.connection_id,Number(f.revision)+1),null);await client.query('rollback to savepoint good');
+ await client.query('savepoint wait_expiry');const pid=(await client.query('select pg_backend_pid() pid')).rows[0].pid;
+ await other.query('begin');await other.query("select pg_advisory_xact_lock(hashtextextended($1,0))",[`booking:${f.workspace_id}:${f.owner_id}`]);
+ const pending=call(principal,f.connection_id,f.revision,Math.floor(Date.now()/1000)+2);let waiting=false;
+ for(let n=0;n<40&&!waiting;n++){waiting=(await other.query("select wait_event_type='Lock' and wait_event='advisory' waiting from pg_stat_activity where pid=$1",[pid])).rows[0]?.waiting===true;if(!waiting)await new Promise(r=>setTimeout(r,50));}
+ assert.equal(waiting,true);await new Promise(r=>setTimeout(r,2200));await other.query('rollback');assert.equal(await pending,null);await client.query('rollback to savepoint wait_expiry');
+ await client.query('reset session authorization');await client.query('rollback');console.log('PASS: synthetic start lock actual connection/revision, scope and advisory-wait expiry; rollback');
+} finally {if(other){try{await other.query('rollback');}catch{}await other.end().catch(()=>{});}if(client){try{await client.query('rollback');}catch{}await client.end().catch(()=>{});}if(started)command(['-D',dir,'-m','fast','-t','15','-w','stop']);}

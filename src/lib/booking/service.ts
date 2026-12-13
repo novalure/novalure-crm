@@ -3,10 +3,10 @@ import { randomUUID } from "node:crypto";
 import type { AppSession } from "@/lib/auth/session";
 import { assertCrmUuid, crmPayloadDigest, type TenantTransactionOptions, type TenantTransaction } from "@/lib/crm-command";
 import type { TenantScope } from "@/lib/db/tenant-client";
-import { getBookingCalendarAccess } from "./connections";
+import { assertConfirmedCalendarOpen, getBookingCalendarAccess, getConfirmedBookingAccess, type SignedBookingRefresh } from "./connections";
 import { assertBookingRuntime, bookingRuntimeMode } from "./runtime";
 import { assertBookingActivation } from "./activation";
-import { BookingProviderError, createBookingProvider } from "./providers";
+import { BookingProviderError, createBookingProvider, createBookingProviderWithAccess, type BookingProviderOptions } from "./providers";
 import { BookingError, type BookingKind, type BookingProvider, type BookingProviderFactory, type BookingProviderName, type BookingRecord, type BookingRules, type ProviderEvent, type ProviderWrite } from "./types";
 import { bookingWindow, enumerateSlots, isSlotAllowed, localParts, overlaps, validateBookingRules, validInstant } from "./rules";
 import { bookingAudit, bookingColumns, bookingResourceLock, expireBookingHolds, internalBusy, readBooking, readRules, readTravelBookings, withBookingTransaction } from "./repository";
@@ -15,12 +15,19 @@ import { createGoogleMapsRouter } from "./maps";
 import { createBookingTravelChecker, travelAppointments, TravelCheckError, type DrivingRouter, type TravelProof } from "./travel";
 import { bookingCalendarInvitation, normalizeBookingRecipient, syncBookingMessages } from "./messages";
 import { resolveBookingPropertyLocation } from "./property-locations";
+import { authorizeSecretariatInvitationEffect, claimSecretariatInvitationAttempt } from "./secretariat-booking-effect";
+import { bindInvitationDispatch, type SignedDispatchAuthorization } from "./secretariat-executor-transaction";
+import { matchesSecretariatGraphBooking } from "./secretariat-graph-facts";
 export type BookingServiceOptions = TenantTransactionOptions & {
   providerFactory?: BookingProviderFactory; now?:()=>number;
   connectionResolver?:(scope:TenantScope,provider:BookingProviderName)=>Promise<{connectionId:string;calendarId:string;revision:number}>;
   drivingRouter?:DrivingRouter;
   /** Server-created channel authorization, rechecked after forecasts and before writes. */
   authorize?:(tx:TenantTransaction,fresh:AppSession)=>Promise<void>;
+  /** Future trusted host only. Reference alone gives no authority; DB must verify it. */
+  secretariatPilotSessionId?:string;
+  secretariatRefreshAuthorization?:SignedBookingRefresh;
+  secretariatDispatchAuthorization?:SignedDispatchAuthorization;
 };
 const clock=(options:BookingServiceOptions)=>options.now?.()??Date.now();
 const scope=(session:AppSession)=>({workspaceId:session.workspaceId,actorId:session.userId});
@@ -36,26 +43,60 @@ function assertRuntime(options:BookingServiceOptions) {
   const mode=assertBookingRuntime();
   if(mode==="production"&&(options.providerFactory||options.connectionResolver||options.drivingRouter))throw new BookingError("BOOKING_TEST_ADAPTER_FORBIDDEN",403);
 }
+function assertSecretariatRefreshAvailable(options:BookingServiceOptions) {
+  // Neither credential refresh nor booking changes are safe until the durable
+  // attempt/UNKNOWN gate is enforced on this and every legacy refresh path.
+  if(options.secretariatPilotSessionId!==undefined)throw new BookingError("SECRETARIAT_REFRESH_GUARD_UNAVAILABLE",503);
+}
 async function connection(session:AppSession,provider:BookingProviderName,options:BookingServiceOptions) {
+  assertSecretariatRefreshAvailable(options);
   assertRuntime(options);
   if(options.connectionResolver)return options.connectionResolver(scope(session),provider);
   return getBookingCalendarAccess(scope(session),provider);
 }
-async function adapter(session:AppSession,provider:BookingProviderName,options:BookingServiceOptions) {
+async function adapter(session:AppSession,provider:BookingProviderName,options:BookingServiceOptions,confirmedAccess?:Awaited<ReturnType<typeof getConfirmedBookingAccess>>) {
   assertRuntime(options);
+  const pilotSessionId=options.secretariatPilotSessionId;
+  if(pilotSessionId!==undefined){
+    assertCrmUuid(pilotSessionId);
+    if(provider!=="microsoft"||options.providerFactory)throw new BookingError("SECRETARIAT_BOOKING_ADAPTER_FORBIDDEN",403);
+  }
   if(options.providerFactory)return options.providerFactory(scope(session),provider);
-  return createBookingProvider(scope(session),provider,{pool:options.pool,statementTimeoutMs:options.statementTimeoutMs,
-    withInvitationWrite:(effect,write)=>withBookingTransaction(session,async(tx,fresh)=>{
+  const providerOptions:BookingProviderOptions={pool:options.pool,statementTimeoutMs:options.statementTimeoutMs,
+    ...(pilotSessionId!==undefined?{requireSecretariatInvitation:true}:{}),
+    withInvitationWrite:async(effect,write)=>{
+      if(pilotSessionId!==undefined){
+        if(!options.secretariatDispatchAuthorization || !effect.graphFacts)throw new BookingError("SECRETARIAT_DISPATCH_PROOF_REQUIRED",403);
+        await withBookingTransaction(session,async(tx,fresh)=>{
+        await options.authorize?.(tx,fresh);
+        await claimSecretariatInvitationAttempt(tx,pilotSessionId,effect);
+        },options);
+        await bindInvitationDispatch(options.secretariatDispatchAuthorization,pilotSessionId,effect.bookingId,effect.operationId,effect.graphFacts);
+      }
+      return withBookingTransaction(session,async(tx,fresh)=>{
       await bookingResourceLock(tx,fresh);
       try {
         await options.authorize?.(tx,fresh);
         const row=await readBooking(tx,fresh,effect.bookingId),invitation=await bookingCalendarInvitation(tx,fresh,row,true);
         if(row.operationId!==effect.operationId||!invitation||invitation.email!==effect.email||invitation.name!==effect.name)
           throw new BookingError("BOOKING_INVITATION_CHANGED",409);
+        if(pilotSessionId!==undefined){
+          if(row.secretariatMessagePolicy!=="outlook_only")
+            throw new BookingError("SECRETARIAT_MESSAGE_BINDING_REQUIRED",403);
+          const facts=effect.graphFacts,rules=row.operationTarget?.rules??row.rules;
+          const currentConnection=await verifyConnection(tx,fresh,{connectionId:row.connectionId,calendarId:row.calendarId,revision:row.connectionRevision});
+          if(!matchesSecretariatGraphBooking(facts,{workspaceId:fresh.workspaceId,organizerId:fresh.userId,bookingId:row.id,
+            operationId:row.operationId,calendarId:row.calendarId,connectionId:row.connectionId,connectionRevision:row.connectionRevision,
+            accountId:currentConnection.accountId,title:row.title,startsAt:row.startsAt,endsAt:row.endsAt,
+            kind:row.kind,operationKind:row.operationKind,location:rules.location,recipientEmail:invitation.email,recipientName:invitation.name}))
+            throw new BookingError("SECRETARIAT_GRAPH_CHANGED",409);
+          await authorizeSecretariatInvitationEffect(tx,pilotSessionId,effect);
+        }
       } catch(error) { throw new BookingProviderError(error instanceof BookingError?error.code:"booking_invitation_unavailable","rejected"); }
-      return write();
-    },options),
-    ...(options.authorize?{beforeWrite:()=>withBookingTransaction(session,async(tx,fresh)=>{await bookingResourceLock(tx,fresh);await options.authorize!(tx,fresh);},options)}:{})});
+      return pilotSessionId===undefined ? write() : write(()=>authorizeSecretariatInvitationEffect(tx,pilotSessionId,effect));
+    },options);},
+    ...(options.authorize?{beforeWrite:()=>withBookingTransaction(session,async(tx,fresh)=>{await bookingResourceLock(tx,fresh);await options.authorize!(tx,fresh);},options)}:{})};
+  return confirmedAccess ? createBookingProviderWithAccess(scope(session),confirmedAccess,providerOptions) : createBookingProvider(scope(session),provider,providerOptions);
 }
 async function verifyConnection(tx:TenantTransaction,session:AppSession,c:{connectionId:string;calendarId:string;revision:number}) {
   const current=await tx.queryOne<{ok:boolean;provider:BookingProviderName;accountId:string|null}>(`select status='connected' and revision=$4 and write_calendar_id=$5 as ok,provider,account_id as "accountId" from booking_calendar_connections where id=$1::uuid and workspace_id=$2::uuid and user_id=$3::uuid for share`,[c.connectionId,session.workspaceId,session.userId,c.revision,c.calendarId]);
@@ -63,6 +104,7 @@ async function verifyConnection(tx:TenantTransaction,session:AppSession,c:{conne
   if(process.env.VERCEL_ENV==="production"||bookingRuntimeMode()==="production")try {
     await assertBookingActivation(scope(session),{provider:current.provider,accountId:current.accountId,connectionId:c.connectionId,calendarId:c.calendarId},{tx});
   }catch(error){throw new BookingProviderError(error instanceof BookingError?error.code:"booking_activation_unavailable","rejected");}
+  return current;
 }
 async function verifyCurrentBinding(session:AppSession,row:BookingRecord,options:BookingServiceOptions) {
   return withBookingTransaction(session,async(tx,fresh)=>{
@@ -127,6 +169,7 @@ export async function getBookingSettings(session:AppSession,options:BookingServi
   return withBookingTransaction(session,async(tx,fresh)=>({defaults:await readRules(tx,fresh,"*",true),employeeDefaults:await readRules(tx,fresh,"*"),overrides:await tx.query<{kind:string;rules:Partial<BookingRules>;userId:string|null;revision:number}>(`select kind,rules,user_id as "userId",revision::int from booking_rule_sets where workspace_id=$1::uuid and (user_id is null or user_id=$2::uuid)`,[fresh.workspaceId,fresh.userId])}),options);
 }
 export async function saveBookingRules(session:AppSession,input:{kind?:BookingKind|null;rules:Partial<BookingRules>;workspaceDefault?:boolean},options:BookingServiceOptions={}) {
+  assertSecretariatRefreshAvailable(options);
   if(input.kind!==undefined&&input.kind!==null&&!kinds.includes(input.kind))throw new BookingError("INVALID_BOOKING_TYPE");
   const rules=validateBookingRules(input.rules);
   return withBookingTransaction(session,async(tx,fresh)=>{
@@ -151,6 +194,7 @@ export function bookingAvailabilityStartDate(date:string,rules:BookingRules,now:
   return first;
 }
 export async function getBookingAvailability(session:AppSession,input:{provider:BookingProviderName;kind:BookingKind;date:string;findNext?:boolean;excludeBookingId?:string}&BookingLocationInput,options:BookingServiceOptions={}) {
+  assertSecretariatRefreshAvailable(options);
   validateChoice(input.provider,input.kind);
   // Authorization is checked before credentials or provider transport.
   if(input.excludeBookingId)assertCrmUuid(input.excludeBookingId);
@@ -179,6 +223,7 @@ export async function getBookingAvailability(session:AppSession,input:{provider:
   return {date,slots,rules:local.rules,travelUnavailable:travelIssues.size>0,travelIssues:[...travelIssues],requestFallback:travelIssues.size>0};
 }
 export async function createBookingHold(session:AppSession,input:{provider:BookingProviderName;kind:BookingKind;startsAt:string;title:string;idempotencyKey:string;recipientEmail?:string;recipientName?:string;communicationLanguage?:"de"|"en"}&BookingLocationInput,options:BookingServiceOptions={}) {
+  assertSecretariatRefreshAvailable(options);
   validateChoice(input.provider,input.kind);assertCrmUuid(input.idempotencyKey,"idempotencyKey");const heading=title(input.title),requestHash=crmPayloadDigest({...input,title:heading});
   const recipient=normalizeBookingRecipient(input);
   // Replays are served even if the provider connection was subsequently revoked.
@@ -241,13 +286,39 @@ async function providerWrite(session:AppSession,row:BookingRecord,options:Bookin
   const rules=row.operationTarget?.rules??row.rules;return {operationId:row.operationId!,bookingId:row.id,title:row.title,startsAt:row.operationTarget?.startsAt??row.startsAt,endsAt:row.operationTarget?.endsAt??row.endsAt,timeZone:rules.timeZone,kind:row.kind,location:rules.location,...(invitation?{invitation}:{})};
 }
 export async function confirmBooking(session:AppSession,id:string,options:BookingServiceOptions={}) {
-  assertCrmUuid(id);const pre=await withBookingTransaction(session,async(tx,fresh)=>{await expireBookingHolds(tx,fresh,clock(options));return readBooking(tx,fresh,id);},options);
+  const pilot=options.secretariatPilotSessionId;
+  if(pilot!==undefined){
+    assertCrmUuid(pilot);
+    if(options.connectionResolver||options.providerFactory||options.drivingRouter)throw new BookingError("SECRETARIAT_BOOKING_ADAPTER_FORBIDDEN",403);
+    assertRuntime(options);
+  }
+  assertCrmUuid(id);
+  const pre=await withBookingTransaction(session,async(tx,fresh)=>{
+    if(pilot===undefined)await expireBookingHolds(tx,fresh,clock(options));
+    return readBooking(tx,fresh,id);
+  },options);
+  if(pre.secretariatMessagePolicy==="outlook_only" && pilot===undefined)throw new BookingError("SECRETARIAT_CONFIRMATION_REQUIRED",403);
+  if(pilot!==undefined && (pre.secretariatMessagePolicy!=="outlook_only" || pre.provider!=="microsoft" ||
+    pre.kind!=="teams" || !pre.recipientEmail))throw new BookingError("SECRETARIAT_MESSAGE_BINDING_REQUIRED",403);
   if(pre.state!=="held")return pre;
-  const c=await connection(session,pre.provider,options);matchingConnection(pre,c);const provider=await adapter(session,pre.provider,options);
+  if(pilot!==undefined && !(Date.parse(pre.expiresAt)>clock(options)))throw new BookingError("SECRETARIAT_HOLD_EXPIRED",409);
+  const confirmedAccess=pilot===undefined?undefined:await getConfirmedBookingAccess(scope(session),{
+    sessionId:pilot,bookingId:pre.id,recipientEmail:pre.recipientEmail!,connectionId:pre.connectionId,revision:pre.connectionRevision,calendarId:pre.calendarId},options.secretariatRefreshAuthorization);
+  const c=confirmedAccess??await connection(session,pre.provider,options);
+  matchingConnection(pre,c);const provider=await adapter(session,pre.provider,options,confirmedAccess);
   const travel=hasTravel(pre.rules)?await evaluateTravel(session,pre.kind,pre.startsAt,pre.rules,provider,options,pre):null;
   const claimed=await withBookingTransaction(session,async(tx,fresh)=>{
-    await bookingResourceLock(tx,fresh);await options.authorize?.(tx,fresh);await expireBookingHolds(tx,fresh,clock(options));const row=await readBooking(tx,fresh,id);
+    await bookingResourceLock(tx,fresh);
+    await options.authorize?.(tx,fresh);
+    if(pilot===undefined)await expireBookingHolds(tx,fresh,clock(options));
+    const row=await readBooking(tx,fresh,id);
     if(row.state!=="held")return {row,claimed:false};
+    if(pilot!==undefined && !(Date.parse(row.expiresAt)>clock(options)))throw new BookingError("SECRETARIAT_HOLD_EXPIRED",409);
+    if(pilot!==undefined){
+      if(row.secretariatMessagePolicy!=="outlook_only" || !row.recipientEmail)throw new BookingError("SECRETARIAT_MESSAGE_BINDING_REQUIRED",403);
+      await assertConfirmedCalendarOpen(tx,scope(fresh),{sessionId:pilot,bookingId:row.id,recipientEmail:row.recipientEmail,
+        connectionId:row.connectionId,calendarId:row.calendarId,revision:row.connectionRevision});
+    }
     await verifyConnection(tx,fresh,c);
     const current=await effectiveRules(tx,fresh,row.kind,{location:row.rules.location,locationConfirmed:row.rules.locationConfirmed??false,propertyId:row.rules.propertyId??null});
     if(row.rules.propertyId&&current.location!==row.rules.location)throw new BookingError("PROPERTY_LOCATION_CHANGED",409);
@@ -269,7 +340,13 @@ export async function confirmBooking(session:AppSession,id:string,options:Bookin
   try{await verifyCurrentBinding(session,claimed.row,options);return await finish(session,claimed.row,await provider.create(await providerWrite(session,claimed.row,options)),options);}catch(error){return providerFailure(session,claimed.row,error,options);}
 }
 export async function getBookingStatus(session:AppSession,id:string,options:BookingServiceOptions={}) {
-  assertCrmUuid(id);const row=await withBookingTransaction(session,async(tx,fresh)=>{await expireBookingHolds(tx,fresh,clock(options));return readBooking(tx,fresh,id);},options);
+  const isSecretariatPilot=options.secretariatPilotSessionId!==undefined;
+  assertCrmUuid(id);const row=await withBookingTransaction(session,async(tx,fresh)=>{
+    if(!isSecretariatPilot)await expireBookingHolds(tx,fresh,clock(options));return readBooking(tx,fresh,id);
+  },options);
+  // Do not turn a single marker match, 404, or cancellation into an outcome
+  // until v2, recipient and actual organizer identity are transaction-bound.
+  if(isSecretariatPilot || row.secretariatMessagePolicy==="outlook_only")return row;
   if(!["confirmed","uncertain","processing","conflict"].includes(row.state)||!row.operationId)return row;
   const c=await connection(session,row.provider,options);matchingConnection(row,c);const provider=await adapter(session,row.provider,options);
   let event:ProviderEvent|null;try{event=await provider.lookup({operationId:row.operationId,bookingId:row.id,eventId:row.providerEventId??undefined});}catch{return row;}
@@ -293,11 +370,13 @@ export async function getBookingStatus(session:AppSession,id:string,options:Book
   return reconciled;
 }
 async function mutate(session:AppSession,id:string,input:{startsAt?:string;idempotencyKey:string;expectedMessageVersion?:number}&BookingLocationInput,kind:"reschedule"|"cancel",options:BookingServiceOptions) {
+  assertSecretariatRefreshAvailable(options);
   assertCrmUuid(id);assertCrmUuid(input.idempotencyKey,"idempotencyKey");
   if(input.expectedMessageVersion!==undefined&&(!Number.isSafeInteger(input.expectedMessageVersion)||input.expectedMessageVersion<0))throw new BookingError("BOOKING_ACTION_STALE",409);
   const requestHash=crmPayloadDigest({bookingId:id,kind,...input});
   const snapshot=await withBookingTransaction(session,async(tx,fresh)=>{
     const row=await readBooking(tx,fresh,id);
+    if(row.secretariatMessagePolicy==="outlook_only")throw new BookingError("SECRETARIAT_LIFECYCLE_AUTHORIZATION_REQUIRED",403);
     if(input.expectedMessageVersion!==undefined&&row.messageVersion!==input.expectedMessageVersion)throw new BookingError("BOOKING_ACTION_STALE",409);
     const replay=await tx.queryOne<{requestHash:string}>(`select request_hash as "requestHash" from booking_operations where workspace_id=$1::uuid and organizer_id=$2::uuid and idempotency_key=$3::uuid`,[fresh.workspaceId,fresh.userId,input.idempotencyKey]);
     if(replay&&replay.requestHash!==requestHash)throw new BookingError("IDEMPOTENCY_CONFLICT",409);
@@ -315,6 +394,7 @@ async function mutate(session:AppSession,id:string,input:{startsAt?:string;idemp
   const external=evaluation?.external??[];
   const claimed=await withBookingTransaction(session,async(tx,fresh)=>{
     await bookingResourceLock(tx,fresh);await options.authorize?.(tx,fresh);await expireBookingHolds(tx,fresh,clock(options));const row=await readBooking(tx,fresh,id);
+    if(row.secretariatMessagePolicy==="outlook_only")throw new BookingError("SECRETARIAT_LIFECYCLE_AUTHORIZATION_REQUIRED",403);
     if(input.expectedMessageVersion!==undefined&&row.messageVersion!==input.expectedMessageVersion)throw new BookingError("BOOKING_ACTION_STALE",409);
     const replay=await tx.queryOne<{requestHash:string}>(`select request_hash as "requestHash" from booking_operations where workspace_id=$1::uuid and organizer_id=$2::uuid and idempotency_key=$3::uuid`,[fresh.workspaceId,fresh.userId,input.idempotencyKey]);
     if(replay){if(replay.requestHash!==requestHash)throw new BookingError("IDEMPOTENCY_CONFLICT",409);return {row,claimed:false};}
@@ -343,8 +423,9 @@ async function mutate(session:AppSession,id:string,input:{startsAt?:string;idemp
 }
 export const rescheduleBooking=(session:AppSession,id:string,input:{startsAt:string;idempotencyKey:string;expectedMessageVersion?:number}&BookingLocationInput,options:BookingServiceOptions={})=>mutate(session,id,input,"reschedule",options);
 export const cancelBooking=(session:AppSession,id:string,input:{idempotencyKey:string;expectedMessageVersion?:number},options:BookingServiceOptions={})=>mutate(session,id,input,"cancel",options);
-export async function listBookingRecords(session:AppSession,options:BookingServiceOptions={}) {return withBookingTransaction(session,async(tx,fresh)=>{await expireBookingHolds(tx,fresh,clock(options));return tx.query<BookingRecord>(`select ${bookingColumns} from booking_reservations where workspace_id=$1::uuid and organizer_id=$2::uuid order by created_at desc limit 30`,[fresh.workspaceId,fresh.userId]);},options);}
+export async function listBookingRecords(session:AppSession,options:BookingServiceOptions={}) {assertSecretariatRefreshAvailable(options);return withBookingTransaction(session,async(tx,fresh)=>{await expireBookingHolds(tx,fresh,clock(options));return tx.query<BookingRecord>(`select ${bookingColumns} from booking_reservations where workspace_id=$1::uuid and organizer_id=$2::uuid order by created_at desc limit 30`,[fresh.workspaceId,fresh.userId]);},options);}
 export async function captureBookingRequest(session:AppSession,input:{kind:BookingKind;title:string;requestedStartsAt:string;provider:BookingProviderName;contactNote?:string;idempotencyKey:string},options:BookingServiceOptions={}) {
+  assertSecretariatRefreshAvailable(options);
   validateChoice(input.provider,input.kind);assertCrmUuid(input.idempotencyKey);const heading=title(input.title);if(!validInstant(input.requestedStartsAt))throw new BookingError("INVALID_START");
   return withBookingTransaction(session,async(tx,fresh)=>{await tx.query(`select booking_capture_request($1::uuid,$2::uuid,$3,$4::timestamptz,$5,$6,$7)`,[input.idempotencyKey,fresh.workspaceId,heading,input.requestedStartsAt,input.kind,input.provider,input.contactNote??""]);await bookingAudit(tx,fresh,"booking.request_captured",input.idempotencyKey,{providerCreated:false});return {id:input.idempotencyKey,state:"requested",providerCreated:false};},options);
 }

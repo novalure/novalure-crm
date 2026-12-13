@@ -23,6 +23,12 @@ export function normalizeBookingRecipient(input: { recipientEmail?: unknown; rec
 function mailAllowed(session: Pick<AppSession, "workspaceId" | "userId">, recipient: string) {
   return bookingMailBindings().some(b => b.workspaceId === session.workspaceId && b.userId === session.userId && b.recipientEmail === recipient);
 }
+/** This marker only suppresses CRM email. It does not authorize an invitation. */
+export function crmMessageAllowedForBooking(row: Pick<BookingRecord, "secretariatMessagePolicy">): boolean {
+  if (row.secretariatMessagePolicy === undefined || row.secretariatMessagePolicy === null || row.secretariatMessagePolicy === "ordinary") return true;
+  if (row.secretariatMessagePolicy === "outlook_only") return false;
+  throw new BookingError("SECRETARIAT_MESSAGE_POLICY_INVALID", 503);
+}
 /** Same consented, persisted recipient and communication gates as the existing message queue. */
 export async function bookingCalendarInvitation(tx: TenantTransaction, session: AppSession, row: BookingRecord, allowCancellation = false): Promise<BookingInvitation | null> {
   if (row.provider !== "microsoft" || !row.recipientEmail || !isBookingMessageRuntime() ||
@@ -73,7 +79,7 @@ export async function syncBookingMessages(tx: TenantTransaction, session: AppSes
   if (unchanged) return;
   const config = (await readBookingSetup(tx, session, after.kind)).communication;
   const activated = isBookingMessageQaRuntime() || await bookingMessageActivation(tx, session, after) !== null;
-  const enabled = config.enabled && activated;
+  const enabled = config.enabled && activated && crmMessageAllowedForBooking(after);
   const version = (after.messageVersion ?? 0) + 1;
   const snapshot: MessageSnapshot = { state: after.state, startsAt: after.startsAt, endsAt: after.endsAt, recipientEmail: after.recipientEmail };
   await tx.execute(`update booking_message_jobs set status=case when status='sending' then 'uncertain' else 'cancelled' end,last_error='BOOKING_VERSION_CHANGED',updated_at=now()
@@ -108,6 +114,7 @@ export async function queueBookingTestMessage(session: AppSession, input: { book
   return withBookingTransaction(session, async (tx, fresh) => {
     await bookingResourceLock(tx, fresh);
     const row = await readBooking(tx, fresh, input.bookingId);
+    if (!crmMessageAllowedForBooking(row)) throw new BookingError("MAIL_TEST_RECIPIENT_NOT_ALLOWED", 403);
     if (!row.recipientEmail || !["confirmed", "cancelled"].includes(row.state)) throw new BookingError("MAIL_TEST_RECIPIENT_NOT_ALLOWED", 403);
     const allowed = isBookingMessageQaRuntime() ? mailAllowed(fresh, row.recipientEmail)
       : await isOrganizerRecipient(tx, fresh, row.recipientEmail) && await bookingMessageActivation(tx, fresh, row) !== null;
@@ -131,6 +138,7 @@ async function markJob(tx: TenantTransaction, id: string, status: string, error:
   if (row && status === "failed") await tx.execute(`update booking_reservations set notification_status='failed' where id=$1::uuid and message_version=$2`, [row.bookingId, row.version]);
 }
 async function currentJobValid(tx: TenantTransaction, session: AppSession, row: BookingRecord, job: MessageJob, now: number) {
+  if (!crmMessageAllowedForBooking(row)) return false;
   if (!isBookingMessageRuntime() || isBookingMessageQaRuntime() && !mailAllowed(session, job.recipientEmail) || row.recipientEmail !== job.recipientEmail || (row.messageVersion ?? 0) !== job.bookingVersion || (row.communicationLanguage ?? "de") !== job.language) return false;
   try { if (normalizeBookingRecipient({ recipientEmail: job.recipientEmail, communicationLanguage: job.language }).recipientEmail !== job.recipientEmail) return false; }
   catch { return false; }

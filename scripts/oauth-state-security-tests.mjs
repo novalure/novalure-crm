@@ -93,7 +93,7 @@ test("OAuth state never falls back to unrelated secrets and encrypts the PKCE ve
   }
 });
 
-test("OAuth persistence and callback enforce atomic one-time, session-bound state before exchange", async () => {
+test("OAuth persistence and callback enforce one-time workspace/user-bound state before exchange", async () => {
   const library = await readFile(
     new URL("../src/lib/integrations/calendar-connections.ts", import.meta.url),
     "utf8",

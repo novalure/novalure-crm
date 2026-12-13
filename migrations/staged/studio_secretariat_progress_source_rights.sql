@@ -1,0 +1,13 @@
+-- STAGED, UNAPPLIED. Only the owner of the NEW narrow source helper can grant
+-- it; the ordinary table-owner phase must not inherit metadata-owner rights.
+do $guard$
+declare r oid:=to_regrole('crm_secretariat_progress_owner');
+begin
+ if current_user<>'crm_website_sales_metadata_owner' or current_user=session_user or r is null
+   or not exists(select 1 from pg_roles where oid=r and not
+     (rolcanlogin or rolinherit or rolsuper or rolbypassrls or rolcreatedb or rolcreaterole or rolreplication))
+   or to_regprocedure('public.crm_secretariat_progress_source_scope(uuid)') is null
+ then raise exception 'SECRETARIAT_PROGRESS_SOURCE_RIGHTS_PROFILE_DENIED' using errcode='42501';end if;
+ raise exception 'SECRETARIAT_PROGRESS_SOURCE_RIGHTS_NOT_QUALIFIED' using errcode='42501';
+end $guard$;
+grant execute on function public.crm_secretariat_progress_source_scope(uuid) to crm_secretariat_progress_owner;

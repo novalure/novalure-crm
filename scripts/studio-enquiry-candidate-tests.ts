@@ -8,6 +8,7 @@ const pathname = "/api/public/website-sales/enquiry";
 const qaHost = "ep-synthetic-candidate-123-pooler.eu-west-2.aws.neon.tech";
 const productionHost = "ep-synthetic-production-456-pooler.eu-west-2.aws.neon.tech";
 const package4Ref = "refs/heads/codex/evelyn-crm-package4-integration";
+const secretariatRef = "refs/heads/codex/studio-secretariat-booking-pilot-20261211";
 const outlookRef = "refs/heads/codex/crm-outlook-main-integration-20261126";
 const workflowPath = "novalure/novalure-crm/.github/workflows/livegang-e2e.yml";
 
@@ -35,7 +36,7 @@ function profile(ref = package4Ref): NodeJS.ProcessEnv {
 const request = (url = origin + pathname, method = "POST") => ({ url, method });
 
 test("only the complete local Actions profile yields public target coordinates", () => {
-  for (const ref of [package4Ref, outlookRef]) {
+  for (const ref of [package4Ref, outlookRef, secretariatRef]) {
     const env = profile(ref);
     assert.deepEqual(studioEnquiryCandidateBinding(env), {
       host: qaHost, name: "neondb", role: "novalure_app", project: "synthetic-candidate-123", branch: "br-synthetic-candidate-123",

@@ -5,6 +5,9 @@ import { BookingError, type BookingKind, type BookingRecord, type BookingRules }
 import { defaultBookingRules } from "./rules";
 import { currentTenantTransaction } from "@/lib/db/transaction-context";
 export const bookingColumns = `id,workspace_id as "workspaceId",organizer_id as "organizerId",provider,kind,title,to_char(starts_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as "startsAt",to_char(ends_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as "endsAt",to_char(blocked_starts_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as "blockedStartsAt",to_char(blocked_ends_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as "blockedEndsAt",state,to_char(expires_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as "expiresAt",rules,calendar_id as "calendarId",connection_id as "connectionId",connection_revision::int as "connectionRevision",provider_event_id as "providerEventId",provider_etag as "providerEtag",video_url as "videoUrl",video_status as "videoStatus",operation_id as "operationId",operation_kind as "operationKind",operation_target as "operationTarget",notification_status as "notificationStatus",revision::int,request_hash as "requestHash",recipient_email as "recipientEmail",recipient_name as "recipientName",communication_language as "communicationLanguage",message_version::int as "messageVersion",message_snapshot as "messageSnapshot"`;
+// Whole-row JSON permits a safe old-schema read: the staged column is absent
+// until reviewed and installed, and a missing key means ordinary behavior.
+export const bookingColumnsWithMessagePolicy = `${bookingColumns},coalesce(to_jsonb(booking_reservations)->>'secretariat_message_policy','ordinary') as "secretariatMessagePolicy"`;
 export function withBookingTransaction<T>(session:AppSession, callback:(tx:TenantTransaction,fresh:AppSession)=>Promise<T>,options:TenantTransactionOptions={}) {
   if(currentTenantTransaction())throw new BookingError("BOOKING_TRANSACTION_BOUNDARY_REQUIRED",409);
   return withCrmRead(session,async(tx,fresh)=>{
@@ -22,7 +25,8 @@ export async function expireBookingHolds(tx:TenantTransaction,session:AppSession
   await tx.execute(`update booking_reservations set state='expired',revision=revision+1,updated_at=now() where workspace_id=$1::uuid and organizer_id=$2::uuid and state='held' and expires_at<=to_timestamp($3::double precision/1000)`,[session.workspaceId,session.userId,now]);
 }
 export async function readBooking(tx:TenantTransaction,session:AppSession,id:string) {
-  const row=await tx.queryOne<BookingRecord>(`select ${bookingColumns} from booking_reservations where id=$1::uuid and workspace_id=$2::uuid and organizer_id=$3::uuid`,[id,session.workspaceId,session.userId]);
+  const columns=bookingColumnsWithMessagePolicy;
+  const row=await tx.queryOne<BookingRecord>(`select ${columns} from booking_reservations where id=$1::uuid and workspace_id=$2::uuid and organizer_id=$3::uuid`,[id,session.workspaceId,session.userId]);
   if(!row)throw new BookingError("BOOKING_NOT_FOUND",404); return row;
 }
 export async function readRules(tx:TenantTransaction,session:AppSession,kind:BookingKind | "*", workspaceOnly=false) {
