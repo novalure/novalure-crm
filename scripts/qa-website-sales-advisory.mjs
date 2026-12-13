@@ -67,14 +67,38 @@ async function current() { const value = await api(main, scoped()); assert.equal
 async function stage(value) { await panel().getByLabel('Nächster Beratungsschritt', { exact: true }).selectOption(value); }
 async function refresh() { const response = main.waitForResponse(value => new URL(value.url()).pathname === endpoint && value.request().method() === 'GET'); await panel().getByRole('button', { name: 'Stand aktualisieren', exact: true }).click(); assert.equal((await response).status(), 200); await expect(panel().getByText('Der aktuelle Stand wird geprüft.', { exact: true })).toHaveCount(0); }
 async function save(target, operation) {
-  const captured = main.waitForResponse(value => new URL(value.url()).pathname === endpoint && value.request().method() === 'POST' && value.request().postDataJSON().operation === operation)
-    .then(async response => {
-      try { return { response, body: await response.json() }; }
-      catch (error) { throw new Error(scrub('ADVISORY_SAVE_RESPONSE ' + operation + ': ' + (error.stack || error.message))); }
-    });
-  const [{ response: result, body }] = await Promise.all([captured, target.locator('button[type=submit]').click()]);
+  const url = new URL(endpoint, base).href;
+  let captured;
+  let captureError;
+  const capture = async route => {
+    const request = route.request();
+    if (request.method() !== 'POST' || request.postDataJSON().operation !== operation) return route.fallback();
+    try {
+      // Forward the authenticated POST once. Buffer the actual server response before the page can navigate.
+      const response = await route.fetch({ maxRedirects: 0, maxRetries: 0 });
+      try {
+        const result = { status: response.status(), body: await response.json() };
+        await route.fulfill({ response });
+        captured = result;
+      } finally {
+        await response.dispose();
+      }
+    } catch (error) {
+      captureError = error;
+      await route.abort().catch(() => {});
+    }
+  };
+  await main.route(url, capture);
+  try {
+    await target.locator('button[type=submit]').click();
+    await expect.poll(() => Boolean(captured || captureError)).toBe(true);
+    if (captureError) throw new Error(scrub('ADVISORY_SAVE_RESPONSE ' + operation + ': ' + captureError.message));
+  } finally {
+    await main.unroute(url, capture);
+  }
+  const { status, body } = captured;
   const code = typeof body.code === 'string' && /^[A-Z0-9_]{1,100}$/.test(body.code) ? body.code : 'NO_PUBLIC_ERROR_CODE';
-  assert.equal(result.status(), 200, operation + ' must persist through the real authenticated application (' + code + ')');
+  assert.equal(status, 200, operation + ' must persist through the real authenticated application (' + code + ')');
   assert.equal(body.persisted, true);
   await expect(target.locator('button[type=submit]')).toBeEnabled();
   return body;
