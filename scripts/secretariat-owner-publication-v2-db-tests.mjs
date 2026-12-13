@@ -169,17 +169,29 @@ try {
   await client.query('set local role crm_website_sales_metadata_owner');
   await client.query(await stage('owner_organizer_scope'));
   await client.query('reset role');await client.query(await stage('owner_organizer_gate'));
-  const rights=await stage('owner_publication_rights'),closed="raise exception 'SECRETARIAT_OWNER_PUBLICATION_NOT_QUALIFIED' using errcode='42501';";
-  assert.equal(rights.split(closed).length,2);
-  await client.query(rights.replace(closed,'null;'));
-  const contactRightsStage=await stage('owner_contact_rights'),contactClosed="raise exception 'SECRETARIAT_OWNER_CONTACT_NOT_QUALIFIED' using errcode='42501';";
-  assert.equal(contactRightsStage.split(contactClosed).length,2);
+  const rights=await stage('owner_publication_rights');
+  const contactRightsStage=await stage('owner_contact_rights');
+  const policyTables=['booking_publications','contacts'];
+  const policySnapshot=async()=>(await client.query(
+    "select * from pg_catalog.pg_policies where schemaname='public' and tablename=any($1) order by tablename,policyname",[policyTables])).rows;
+  const privilegeSnapshot=async()=>(await client.query(
+    "select c.relname,c.relacl,a.attname,a.attacl from pg_catalog.pg_class c join pg_catalog.pg_attribute a on a.attrelid=c.oid where c.relnamespace='public'::regnamespace and c.relname=any($1) and a.attnum>0 and not a.attisdropped order by c.relname,a.attnum",[policyTables])).rows;
+  const baselinePolicies=await policySnapshot(),baselinePrivileges=await privilegeSnapshot();
+  for(const [table,column,install] of [['booking_publications','enabled',rights],['contacts','workspace_id',contactRightsStage]]){
+    for(const change of [`revoke select(${column}) on public.${table} from crm_website_sales_metadata_owner`,
+      `grant select(${column}) on public.${table} to crm_website_sales_metadata_owner with grant option`]){
+      await client.query('savepoint changed_column_acl');
+      await client.query(change);
+      await assert.rejects(client.query(install),error=>error.code==='42501' && error.message.endsWith('_ACL_PROFILE_DENIED'));
+      await client.query('rollback to savepoint changed_column_acl');
+    }
+  }
+  await client.query(rights);
   const denyContactStage=async expected=>{
     await client.query('savepoint contact_guard');
     await assert.rejects(client.query(contactRightsStage),error=>error.code==='42501'&&error.message===expected);
     await client.query('rollback to savepoint contact_guard');
   };
-  await denyContactStage('SECRETARIAT_OWNER_CONTACT_NOT_QUALIFIED');
   for(const sqlCase of [
     'alter policy secretariat_executor_read on public.contacts using (true)',
     'drop policy secretariat_executor_read on public.contacts; create policy secretariat_executor_read on public.contacts for select to crm_website_sales_metadata_owner',
@@ -201,7 +213,18 @@ try {
   await client.query('set session authorization neondb_owner');
   await denyContactStage('SECRETARIAT_OWNER_CONTACT_PROFILE_DENIED');
   await client.query('rollback to savepoint contact_member');
-  await client.query(contactRightsStage.replace(contactClosed,'null;'));
+  await client.query(contactRightsStage);
+  const addedPolicies=(await policySnapshot()).filter(p=>!baselinePolicies.some(b=>b.tablename===p.tablename && b.policyname===p.policyname));
+  const ownedPolicies=policyTables.flatMap((table,i)=>['read','lock','read_fence','lock_fence'].map(suffix=>({
+    table,name:'secretariat_owner_'+['publication','contact'][i]+'_'+suffix
+  })));
+  assert.deepEqual(addedPolicies.map(p=>p.tablename+'.'+p.policyname).sort(),ownedPolicies.map(p=>p.table+'.'+p.name).sort());
+  assert.deepEqual(await privilegeSnapshot(),baselinePrivileges);
+  for(const {table,name} of ownedPolicies)await client.query(`drop policy ${name} on public.${table}`);
+  assert.deepEqual(await policySnapshot(),baselinePolicies);
+  assert.deepEqual(await privilegeSnapshot(),baselinePrivileges);
+  await client.query(rights);
+  await client.query(contactRightsStage);
   await client.query('reset session authorization');await client.query('savepoint service_after_owner_policies');
   await client.query('set session authorization novalure_secretariat_booking_executor');
   await client.query("select set_config('app.tenant_id',$1,true),set_config('app.actor_id',$2,true)",[original.workspace_id,original.actor_user_id]);

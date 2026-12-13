@@ -46,7 +46,23 @@ begin
            '(CURRENT_USER = pg_get_userbyid(( SELECT pg_class.relowner FROM pg_class WHERE (pg_class.oid = (''contacts''::regclass)::oid))))',
            '(CURRENT_USER = pg_get_userbyid(( SELECT pg_class.relowner FROM pg_class WHERE (pg_class.oid = (''public.contacts''::regclass)::oid))))'))),false)) then
   raise exception 'SECRETARIAT_OWNER_CONTACT_EXISTING_PROFILE_DENIED' using errcode='42501';end if;
- raise exception 'SECRETARIAT_OWNER_CONTACT_NOT_QUALIFIED' using errcode='42501';
+ -- Exact direct, non-delegable predecessor grants made by the table owner.
+ if session_user <> 'neondb_owner' or current_database() <> 'neondb'
+    or exists (select 1 from pg_catalog.pg_class c
+      cross join lateral pg_catalog.aclexplode(c.relacl) g
+      where c.oid='public.contacts'::regclass and g.grantee in (0,meta))
+    or exists (select 1 from pg_catalog.pg_attribute a
+      cross join lateral pg_catalog.aclexplode(a.attacl) g
+      where a.attrelid='public.contacts'::regclass and a.attnum>0 and not a.attisdropped
+        and g.grantee in (0,meta) and (g.grantee<>meta or g.grantor<>current_user::regrole
+          or g.is_grantable or not ((g.privilege_type='SELECT' and a.attname in ('email','id','workspace_id'))
+            or (g.privilege_type='UPDATE' and a.attname='id'))))
+    or (select count(*) from pg_catalog.pg_attribute a
+      cross join lateral pg_catalog.aclexplode(a.attacl) g
+      where a.attrelid='public.contacts'::regclass and a.attnum>0 and not a.attisdropped
+        and g.grantee=meta) <> 4 then
+  raise exception 'SECRETARIAT_OWNER_CONTACT_ACL_PROFILE_DENIED' using errcode='42501';
+ end if;
 end $guard$;
 do $policies$
 declare scoped text:=$scope$exists(select 1 from public.crm_secretariat_booking_pilot_grants g
