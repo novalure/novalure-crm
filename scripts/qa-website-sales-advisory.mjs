@@ -67,7 +67,7 @@ async function current() { const value = await api(main, scoped()); assert.equal
 async function stage(value) { await panel().getByLabel('Nächster Beratungsschritt', { exact: true }).selectOption(value); }
 async function refresh() { const response = main.waitForResponse(value => new URL(value.url()).pathname === endpoint && value.request().method() === 'GET'); await panel().getByRole('button', { name: 'Stand aktualisieren', exact: true }).click(); assert.equal((await response).status(), 200); await expect(panel().getByText('Der aktuelle Stand wird geprüft.', { exact: true })).toHaveCount(0); }
 async function save(target, operation) {
-  const url = new URL(endpoint, base).href;
+  const matchesAdvisory = url => url.origin === base.origin && url.pathname === endpoint;
   let captured;
   let captureError;
   const capture = async route => {
@@ -88,13 +88,13 @@ async function save(target, operation) {
       await route.abort().catch(() => {});
     }
   };
-  await main.route(url, capture);
+  await main.route(matchesAdvisory, capture);
   try {
     await target.locator('button[type=submit]').click();
     await expect.poll(() => Boolean(captured || captureError)).toBe(true);
     if (captureError) throw new Error(scrub('ADVISORY_SAVE_RESPONSE ' + operation + ': ' + captureError.message));
   } finally {
-    await main.unroute(url, capture);
+    await main.unroute(matchesAdvisory, capture);
   }
   const { status, body } = captured;
   const code = typeof body.code === 'string' && /^[A-Z0-9_]{1,100}$/.test(body.code) ? body.code : 'NO_PUBLIC_ERROR_CODE';
