@@ -5,7 +5,7 @@ import type { PoolClient } from "@neondatabase/serverless";
 import { CRM_MACHINE_AUDIENCE, CRM_MACHINE_ENVIRONMENT, CRM_MACHINE_ISSUER, CRM_MACHINE_OWNER_ID,
   CRM_MACHINE_PROJECT_ID, CRM_MACHINE_SUBJECT, CRM_MACHINE_WORKSPACE_ID, type CrmMachineAuthOptions } from "../src/lib/crm-machine-auth";
 import { crmPayloadDigest } from "../src/lib/crm-command";
-import { digestSecretariatTestDecision } from "../src/lib/booking/secretariat-decision-contract";
+import { digestSecretariatTestDecision, matchesExternalPilotDecision, parseSecretariatTestDecision } from "../src/lib/booking/secretariat-decision-contract";
 import { bindSecretariatExecutorWorkload, bindInvitationDispatch, claimSecretariatBookingConfirmation, claimSecretariatBookingHold, issueSecretariatSession, reconcileSecretariatSessionStatus, requestSecretariatSessionReview, requestSecretariatRefreshReview, startSecretariatRefresh, withSecretariatExecutorTransaction } from "../src/lib/booking/secretariat-executor-transaction";
 import { snapshotSecretariatBookingDispatch } from "../src/lib/booking/secretariat-booking-payload";
 import { secretariatSessionRequestBytes, snapshotSecretariatSessionRequest, verifySecretariatSessionRequest } from "../src/lib/booking/secretariat-session-contract";
@@ -103,10 +103,26 @@ test("refresh start never returns authority for unknown, expired, changed or rep
   const bad=fixture();await assert.rejects(startSecretariatRefresh({...input,start:{...start,body:{...start.body,connectionRevision:4}}},bad));
   assert.equal(bad.startArgs.length,0);
 });
-function signed(request:unknown,expiry=now+30){
-  const proof=encode({nonce:id(30),issuedAt:now,expiresAt:expiry,decisionHash:digestSecretariatTestDecision(candidate),requestHash:crmPayloadDigest(snapshotSecretariatBookingDispatch(request))});
+function signed(request:unknown,expiry=now+30,nonce=id(30),decision=candidate){
+  const proof=encode({nonce,issuedAt:now,expiresAt:expiry,decisionHash:digestSecretariatTestDecision(decision),requestHash:crmPayloadDigest(snapshotSecretariatBookingDispatch(request))});
   return {proof,signature:sign(null,Buffer.from(`crm-secretariat-booking-test-decision-v2.${candidate.grantId}.${proof}`),signing.privateKey).toString("base64url")};
 }
+test("external operator pins the original decision and both signed confirmation requests",()=>{
+  const current={...candidate,notBefore:new Date((now-1)*1000).toISOString(),expiresAt:new Date((now+60)*1000).toISOString()};
+  const confirmation=snapshotSecretariatBookingDispatch({action:"confirm",body:{bookingId:id(63),consent:true,
+    summary:{startsAt:current.selectedStart,timeZone:current.timeZone,kind:"teams",location:""}}});
+  const input={candidate:parseSecretariatTestDecision(current),confirmation,claim:signed(confirmation,now+30,id(30),current),
+    dispatch:signed(confirmation,now+30,id(31),current)};
+  const config={decisionHash:digestSecretariatTestDecision(current),publicKey:publicKey.toString("base64url")};
+  const allowed=(value=input,authority=config)=>matchesExternalPilotDecision(value,JSON.stringify(authority),now*1000);
+  assert.ok(allowed());
+  for(const changed of [{calendarId:"other"}, {testRecipientDigest:"0".repeat(64)}, {originalOperationId:id(99)}])
+    assert.equal(allowed({...input,candidate:{...input.candidate,...changed}}),false);
+  assert.equal(allowed({...input,dispatch:input.claim}),false);
+  assert.equal(allowed(input,{...config,publicKey:reviewKey}),false);
+  assert.equal(matchesExternalPilotDecision(input,undefined,now*1000),false);
+  assert.equal(matchesExternalPilotDecision(input,JSON.stringify(config),(now+60)*1000),false);
+});
 test("refresh review binds OIDC, locked review key and exact request in one committed transaction",async()=>{
   const review={action:"refresh_review",body:{reviewGrantId:id(50),connectionId:id(51),refreshAttemptId:id(52)}};
   const proof=encode({nonce:id(53),issuedAt:now,expiresAt:now+30,requestHash:crmPayloadDigest(review)});

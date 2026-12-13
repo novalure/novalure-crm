@@ -25,9 +25,9 @@ test("the actual pilot factory fails before any credential load or provider requ
     assert.equal(calls,0);
   }finally{globalThis.fetch=original;}
 });
-async function transport(run: (url: URL, init: RequestInit) => Response | Promise<Response>, callback: () => Promise<void>, binding = access("google"), accountProbe?: (init: RequestInit) => Response | Promise<Response>) {
+async function transport(run: (url: URL, init: RequestInit) => Response | Promise<Response>, callback: () => Promise<void>, binding = access("google"), accountProbe?: (init: RequestInit) => Response | Promise<Response>, calendarReply?: Response) {
   const originalFetch = globalThis.fetch;
-  const accountId=binding.accountId;
+  const accountId=binding.accountId, calendar={...binding.calendar};
   const originals = Object.fromEntries(["BOOKING_ENGINE_ENABLED", "BOOKING_TEST_BINDINGS_JSON", "VERCEL_ENV", "NODE_ENV"].map(key => [key, process.env[key]]));
   Object.assign(process.env, { NODE_ENV: "test", BOOKING_ENGINE_ENABLED: "1", BOOKING_TEST_BINDINGS_JSON: JSON.stringify([{ workspaceId: scope.workspaceId, userId: scope.actorId, provider: binding.provider, accountId: binding.accountId, calendarId: binding.calendarId }]) });
   delete process.env.VERCEL_ENV;
@@ -35,6 +35,8 @@ async function transport(run: (url: URL, init: RequestInit) => Response | Promis
     const target=new URL(String(url)),request=init||{};
     if(target.origin==="https://graph.microsoft.com"&&target.pathname==="/v1.0/me")
       return accountProbe ? accountProbe(request) : response({id:accountId,mail:["SYNTHETIC",["EXAMPLE","INVALID"].join(".")].join("@").toLowerCase()});
+    if(target.origin==="https://graph.microsoft.com" && target.pathname==="/v1.0/me/calendars/"+encodeURIComponent(calendar.id) && !request.method)
+      return calendarReply ?? response({id:calendar.id,name:calendar.name,canEdit:calendar.canWrite,allowedOnlineMeetingProviders:["teamsForBusiness"]});
     return run(target,request);
   };
   try { await callback(); }
@@ -207,6 +209,22 @@ test("pilot expiry during the account lookup blocks the invitation transport",as
     assert.deepEqual([checks,writes],[1,0]);
   },microsoft,async()=>{valid=false;return response({id:microsoft.accountId,mail:email});});}
   finally{if(original===undefined)delete process.env.BOOKING_MESSAGES_ENABLED;else process.env.BOOKING_MESSAGES_ENABLED=original;}
+});
+test("pilot rejects a changed delegated calendar before the marker or Outlook POST",async()=>{
+  const binding=access("microsoft"),original=process.env.BOOKING_MESSAGES_ENABLED;
+  process.env.BOOKING_MESSAGES_ENABLED="1";
+  let claims=0,writes=0;
+  try {
+    const calendar={id:binding.calendarId,name:"Synthetic",canEdit:true,allowedOnlineMeetingProviders:["teamsForBusiness"]};
+    for (const change of [{id:"other"},{canEdit:false},{allowedOnlineMeetingProviders:[]},{name:"Sekretariat Grasl Immobilien"}]) {
+      await transport(()=>{writes++;throw Error("unexpected write");},async()=>{
+        const provider=createBookingProviderWithAccess(scope,binding,{requireSecretariatInvitation:true,
+          withInvitationWrite:(_effect,send)=>send(async()=>{claims++;})});
+        await assert.rejects(provider.create({...write,kind:"teams",invitation:{email:"tester@example.invalid",name:""}}),/secretariat_calendar_unverified/);
+      },binding,undefined,response({...calendar,...change}));
+    }
+    assert.deepEqual([claims,writes],[0,0]);
+  } finally { if(original===undefined)delete process.env.BOOKING_MESSAGES_ENABLED;else process.env.BOOKING_MESSAGES_ENABLED=original; }
 });
 
 test("pilot never writes on account mismatch, invalid identity or failed profile read", async () => {

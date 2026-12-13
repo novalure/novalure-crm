@@ -1,7 +1,7 @@
 import "server-only";
 import { createHash } from "node:crypto";
 import type { TenantScope, TenantTransactionOptions } from "@/lib/db/tenant-client";
-import { getBookingCalendarAccess, invalidateBookingConnection } from "@/lib/booking/connections";
+import { assertPilotTeamsCalendar, getBookingCalendarAccess, invalidateBookingConnection } from "@/lib/booking/connections";
 import { assertBookingActivation } from "./activation";
 import { bookingRuntimeMode } from "./runtime";
 import { isBookingMessageRuntime } from "./message-runtime";
@@ -130,6 +130,8 @@ async function request(scope: TenantScope, access: CalendarAccess, url: URL, met
           // executor/provider fence and organizer identity remain unqualified.
           try{await assertSecretariatMicrosoftTokenAccount(access.accessToken,access.accountId);}
           catch{throw new BookingProviderError("secretariat_account_unverified","rejected");}
+          try { await assertPilotTeamsCalendar(access.accessToken, access.calendarId); }
+          catch { throw new BookingProviderError("secretariat_calendar_unverified","rejected"); }
           if(!open)throw new BookingProviderError("secretariat_write_window_closed","rejected");
           if(recheck)await recheck();
           if(!open)throw new BookingProviderError("secretariat_write_window_closed","rejected");

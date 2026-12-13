@@ -745,6 +745,8 @@ try {
       assert.equal(target.host,'graph.microsoft.com');assert.equal(new Headers(init?.headers).get('authorization'),'Bearer renewed');
       if(target.pathname.endsWith('/calendarView'))return Response.json({value:[]});
       if(target.pathname.endsWith('/me'))return Response.json({id:accountId,mail:syntheticEmail});
+      if(target.pathname==='/v1.0/me/calendars/'+encodeURIComponent(g.calendar_id)&&!init?.method)
+        return Response.json({id:g.calendar_id,name:'Synthetic calendar',canEdit:true,allowedOnlineMeetingProviders:['teamsForBusiness']});
       assert.equal(init?.method,'POST');const body=JSON.parse(init.body);assert.deepEqual(body.attendees.map(a=>a.emailAddress.address),[syntheticEmail]);
       writes++;return Response.json({...body,id:'fixture-event','@odata.etag':'W/"1"'});};
     const options={now:()=>Date.parse(start)+10000,secretariatPilotSessionId:channel,

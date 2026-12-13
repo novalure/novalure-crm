@@ -127,6 +127,17 @@ function hasWriteScope(provider: BookingProvider, scopes: string[]) {
     s === "https://www.googleapis.com/auth/calendar.events") :
     scopes.some(s => s.toLowerCase().replace("https://graph.microsoft.com/","") === "calendars.readwrite");
 }
+/** Read the exact delegated calendar using the access token used for the POST. */
+export async function assertPilotTeamsCalendar(accessToken: string, calendarId: string) {
+  if (!calendarId || calendarId === "." || calendarId === "..") throw new BookingConnectionError("calendar_binding_changed",409);
+  const url = new URL("https://graph.microsoft.com/v1.0/me/calendars/" + encodeURIComponent(calendarId));
+  url.searchParams.set("$select","id,name,canEdit,allowedOnlineMeetingProviders");
+  const calendar = await jsonRequest(url,accessToken);
+  if (calendar.id !== calendarId || calendar.canEdit !== true || typeof calendar.name !== "string" ||
+      !calendar.name.trim() || isProtectedBookingCalendar(calendar.name) ||
+      !Array.isArray(calendar.allowedOnlineMeetingProviders) || !calendar.allowedOnlineMeetingProviders.includes("teamsForBusiness"))
+    throw new BookingConnectionError("calendar_write_unavailable",403);
+}
 export async function discoverBookingCalendars(provider: BookingProvider, accessToken: string, scopes: string[]): Promise<BookingCalendar[]> {
   const root = provider === "google" ? "https://www.googleapis.com/calendar/v3/users/me/calendarList" :
     "https://graph.microsoft.com/v1.0/me/calendars";

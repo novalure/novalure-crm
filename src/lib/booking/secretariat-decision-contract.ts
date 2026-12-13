@@ -46,6 +46,26 @@ const schema = z.strictObject({
 
 export type SecretariatTestDecision = z.infer<typeof schema>;
 
+/** Provisioned by the operator from the confirmed decision, outside the CRM
+ * database. Both signatures must use that decision's independently pinned key. */
+export function matchesExternalPilotDecision(input: {
+  candidate: SecretariatTestDecision; confirmation: SecretariatBookingSnapshot;
+  claim: { proof: string; signature: string }; dispatch: { proof: string; signature: string };
+}, privateConfig: string | undefined, now: number): boolean {
+  try {
+    if (!privateConfig || !Number.isSafeInteger(now) || input.confirmation.action !== "confirm" ||
+        now < Date.parse(input.candidate.notBefore) || now >= Date.parse(input.candidate.expiresAt)) return false;
+    const config = JSON.parse(privateConfig);
+    if (config.decisionHash !== digestSecretariatTestDecision(input.candidate)) return false;
+    const verify = (signed: typeof input.claim) => verifySecretariatTestDecision({
+      candidate: input.candidate, request: input.confirmation, publicKey: config.publicKey,
+      proof: signed.proof, signature: signed.signature, nowSeconds: Math.floor(now / 1000),
+    });
+    const claim = verify(input.claim), dispatch = verify(input.dispatch);
+    return !!claim && !!dispatch && claim.nonce !== dispatch.nonce;
+  } catch { return false; }
+}
+
 /** Snapshot/shape only; source records and owner authority require DB checks. */
 export function parseSecretariatTestDecision(raw: unknown): Readonly<SecretariatTestDecision> {
   const parsed = schema.safeParse(raw);
