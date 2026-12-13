@@ -280,6 +280,10 @@ export async function bindSecretariatExecutorWorkload(tx:SecretariatExecutorTran
           "select public.crm_secretariat_bind_dispatch($1,$2,$3,$4,$5,$6,$7,$8,$9) as bound",
           [principal.principal_id,candidate.grantId,decisionHash,sessionId,bookingId,operationId,verified.nonce,crmPayloadDigest(facts),crmPayloadDigest(verified.dispatch)]);
         if(result.length!==1||result[0]?.bound!==true)return unavailable();
+        return Object.freeze({ grantId: candidate.grantId,
+          expiresAt: Math.min(state.verifiedExpiresAt! * 1000, Date.parse(candidate.expiresAt)),
+          binding: crmPayloadDigest({ domain: "secretariat-outlook-create-v1", decision: decisionHash,
+            confirmation: crmPayloadDigest(verified.dispatch), proof, signature, graph: facts }) });
       },
       async [operationClaimMethod](proof:string,signature:string,rawOperation:unknown){
         const verified=await verifyAndConsume(proof,signature,rawOperation);
@@ -510,15 +514,15 @@ export async function claimSecretariatBookingConfirmation(input:{request:Request
 export type SignedDispatchAuthorization=Parameters<typeof claimSecretariatBookingConfirmation>[0];
 
 export async function bindInvitationDispatch(input:SignedDispatchAuthorization,sessionId:string,bookingId:string,operationId:string,
-  facts:SecretariatGraphFacts,test?:Parameters<typeof withSecretariatExecutorTransaction>[1]):Promise<void> {
+  facts:SecretariatGraphFacts,test?:Parameters<typeof withSecretariatExecutorTransaction>[1]) {
   if(input.sessionId!==sessionId || !uuid.test(bookingId) || !uuid.test(operationId))return unavailable();
   const candidate=parseSecretariatTestDecision(input.candidate),dispatch=snapshotSecretariatBookingDispatch(input.confirmation);
   const proof=input.proof,signature=input.signature,request={headers:new Headers(input.request.headers)};
   const snapshot=Object.freeze({...facts});
-  await withSecretariatExecutorTransaction(async tx=>{
+  return withSecretariatExecutorTransaction(async tx=>{
     const bound=await bindSecretariatExecutorWorkload(tx,request,candidate,sessionId);
-    const internal=bound as typeof bound & {[dispatchReceiptMethod](proof:string,signature:string,raw:unknown,bookingId:string,operationId:string,facts:SecretariatGraphFacts):Promise<void>};
-    await internal[dispatchReceiptMethod](proof,signature,dispatch,bookingId,operationId,snapshot);
+    const internal=bound as typeof bound & {[dispatchReceiptMethod](proof:string,signature:string,raw:unknown,bookingId:string,operationId:string,facts:SecretariatGraphFacts):Promise<Readonly<{grantId:string;expiresAt:number;binding:string}>>};
+    return internal[dispatchReceiptMethod](proof,signature,dispatch,bookingId,operationId,snapshot);
   },test);
 }
 

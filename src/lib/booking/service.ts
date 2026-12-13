@@ -18,6 +18,7 @@ import { resolveBookingPropertyLocation } from "./property-locations";
 import { authorizeSecretariatInvitationEffect, claimSecretariatInvitationAttempt } from "./secretariat-booking-effect";
 import { bindInvitationDispatch, type SignedDispatchAuthorization } from "./secretariat-executor-transaction";
 import { matchesSecretariatGraphBooking } from "./secretariat-graph-facts";
+import { consumeInvitationClaim } from "./secretariat-invitation-claim";
 export type BookingServiceOptions = TenantTransactionOptions & {
   providerFactory?: BookingProviderFactory; now?:()=>number;
   connectionResolver?:(scope:TenantScope,provider:BookingProviderName)=>Promise<{connectionId:string;calendarId:string;revision:number}>;
@@ -65,13 +66,14 @@ async function adapter(session:AppSession,provider:BookingProviderName,options:B
   const providerOptions:BookingProviderOptions={pool:options.pool,statementTimeoutMs:options.statementTimeoutMs,
     ...(pilotSessionId!==undefined?{requireSecretariatInvitation:true}:{}),
     withInvitationWrite:async(effect,write)=>{
+      let receipt: Awaited<ReturnType<typeof bindInvitationDispatch>> | undefined;
       if(pilotSessionId!==undefined){
         if(!options.secretariatDispatchAuthorization || !effect.graphFacts)throw new BookingError("SECRETARIAT_DISPATCH_PROOF_REQUIRED",403);
         await withBookingTransaction(session,async(tx,fresh)=>{
         await options.authorize?.(tx,fresh);
         await claimSecretariatInvitationAttempt(tx,pilotSessionId,effect);
         },options);
-        await bindInvitationDispatch(options.secretariatDispatchAuthorization,pilotSessionId,effect.bookingId,effect.operationId,effect.graphFacts);
+        receipt = await bindInvitationDispatch(options.secretariatDispatchAuthorization,pilotSessionId,effect.bookingId,effect.operationId,effect.graphFacts);
       }
       return withBookingTransaction(session,async(tx,fresh)=>{
       await bookingResourceLock(tx,fresh);
@@ -93,7 +95,15 @@ async function adapter(session:AppSession,provider:BookingProviderName,options:B
           await authorizeSecretariatInvitationEffect(tx,pilotSessionId,effect);
         }
       } catch(error) { throw new BookingProviderError(error instanceof BookingError?error.code:"booking_invitation_unavailable","rejected"); }
-      return pilotSessionId===undefined ? write() : write(()=>authorizeSecretariatInvitationEffect(tx,pilotSessionId,effect));
+      if (pilotSessionId === undefined) return write();
+      const verified = receipt;
+      if (!verified) throw new BookingProviderError("secretariat_dispatch_proof_required", "rejected");
+      return write(async () => {
+        await authorizeSecretariatInvitationEffect(tx, pilotSessionId, effect);
+        // This secret is provisioned only for a store outside ALL runtime
+        // management, OIDC and broad store credentials. Never use a CRM store.
+        await consumeInvitationClaim(process.env.SECRETARIAT_INVITATION_CLAIM, verified.grantId, verified.binding, verified.expiresAt);
+      });
     },options);},
     ...(options.authorize?{beforeWrite:()=>withBookingTransaction(session,async(tx,fresh)=>{await bookingResourceLock(tx,fresh);await options.authorize!(tx,fresh);},options)}:{})};
   return confirmedAccess ? createBookingProviderWithAccess(scope(session),confirmedAccess,providerOptions) : createBookingProvider(scope(session),provider,providerOptions);
