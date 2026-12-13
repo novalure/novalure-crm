@@ -3,6 +3,8 @@ import { createHash } from "node:crypto";
 import test from "node:test";
 import { BookingProviderError, createBookingProvider, createBookingProviderWithAccess, googleBookingEventId } from "../src/lib/booking/providers";
 import type { ProviderWrite } from "../src/lib/booking/types";
+import { claimPilotInvitation } from "../src/lib/booking/secretariat-pilot-claim";
+import { crmPayloadDigest } from "../src/lib/crm-command";
 
 const scope = { workspaceId: "10000000-0000-4000-8000-000000000001", actorId: "20000000-0000-4000-8000-000000000001" };
 type Access = Parameters<typeof createBookingProviderWithAccess>[1];
@@ -15,6 +17,47 @@ function googleEvent(input: Partial<Record<string, unknown>> = {}) {
   return { id: googleBookingEventId(scope, write.operationId), etag: '"etag-1"', start: { dateTime: write.startsAt }, end: { dateTime: write.endsAt }, extendedProperties: { private: { novalureBooking: `${scope.workspaceId}:${write.bookingId}`, novalureOperation: write.operationId } }, ...input };
 }
 function response(data: unknown, status = 200) { return new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } }); }
+
+test("pilot Azure claim gates the actual simulated Outlook create", async () => {
+  const ms=access("microsoft"), grant=write.bookingId, expiry=Date.now()+60_000, email="tester@example.invalid";
+  const sas=new URL("https://fixture.blob.core.windows.net/secretariat-pilot/"+grant);
+  sas.search=new URLSearchParams({spr:"https",sr:"b",sp:"c",se:new Date(expiry).toISOString(),
+    skoid:"fixture",sktid:"fixture",skt:"fixture",ske:"fixture",skv:"fixture",sv:"fixture",sks:"b",sig:"fixture"}).toString();
+  const tokenDigest=createHash("sha256").update(ms.accessToken).digest("hex");
+  let marker=false, claims=0, posts=0, unknown=false, rotationOpen=false, revoked=false;
+  const previous=process.env.BOOKING_MESSAGES_ENABLED;process.env.BOOKING_MESSAGES_ENABLED="1";
+  try { await transport((url,init)=>{
+    if(url.hostname==="fixture.blob.core.windows.net"){
+      claims++; if(marker)return new Response(null,{status:412});
+      marker=true;return new Response(null,{status:201,headers:{etag:'"fixture"',"x-ms-request-id":"fixture"}});
+    }
+    assert.equal(url.pathname,"/v1.0/me/calendars/test-calendar/events");assert.equal(init.method,"POST");posts++;
+    if(unknown)throw Error("simulated lost Graph response");
+    return response({...JSON.parse(String(init.body)),id:"fixture-event"});
+  },async()=>{
+    let providerName:string|undefined, expectedToken=tokenDigest, target=sas.href;
+    const adapter=createBookingProviderWithAccess(scope,ms,{requireSecretariatInvitation:true,
+      withInvitationWrite:async(effect,send)=>{
+        const facts=effect.graphFacts!;
+        const binding=crmPayloadDigest(facts);
+        const configured=crmPayloadDigest({...facts,calendarId:"test-calendar",recipientHash:createHash("sha256").update(email).digest("hex")});
+        return send(()=>claimPilotInvitation(providerName,JSON.stringify({binding:configured,account:"fixture",url:target,tokenDigest:expectedToken}),
+          {grantId:grant,binding,expiresAt:expiry},effect.tokenDigest,async()=>{if(rotationOpen||revoked)throw Error("not authorized");}));
+      }});
+    const create=(address=email)=>adapter.create({...write,kind:"teams",invitation:{email:address,name:""}});
+    await assert.rejects(create());providerName="azure";
+    await assert.rejects(create("other@example.invalid"));
+    expectedToken="f".repeat(64);await assert.rejects(create());expectedToken=tokenDigest;
+    target=sas.href.replace("fixture.blob","other.blob");await assert.rejects(create());target=sas.href;
+    rotationOpen=true;await assert.rejects(create());rotationOpen=false;
+    revoked=true;await assert.rejects(create());revoked=false;
+    assert.deepEqual([claims,posts],[0,0]);
+    unknown=true;
+    const attempts=await Promise.allSettled([create(),create()]);
+    assert.ok(attempts.every(r=>r.status==="rejected"));assert.equal(posts,1);
+    await assert.rejects(create());assert.equal(posts,1);
+  },ms); } finally {if(previous===undefined)delete process.env.BOOKING_MESSAGES_ENABLED;else process.env.BOOKING_MESSAGES_ENABLED=previous;}
+});
 
 test("the actual pilot factory fails before any credential load or provider request",async()=>{
   const original=globalThis.fetch;let calls=0;

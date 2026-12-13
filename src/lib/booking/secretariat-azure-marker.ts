@@ -1,5 +1,4 @@
-/** Isolated transport candidate. The issuer chooses the account independently
- * of the capability. No production provider selection or credential fallback. */
+/** The issuer chooses the account independently of the SAS destination. */
 export async function createAzurePilotMarker(account: string, grantId: string, binding: string,
   capability: string, validUntil: number, transport: typeof fetch): Promise<void> {
   const deny = () => new Error("SECRETARIAT_AZURE_MARKER_UNCONFIRMED");
