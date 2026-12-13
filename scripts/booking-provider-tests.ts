@@ -35,17 +35,18 @@ test("pilot Azure claim gates the actual simulated Outlook create", async () => 
     if(unknown)throw Error("simulated lost Graph response");
     return response({...JSON.parse(String(init.body)),id:"fixture-event"});
   },async()=>{
-    let providerName:string|undefined, expectedToken=tokenDigest, target=sas.href;
+    const config: { providerName?: string } = {};
+    let expectedToken=tokenDigest, target=sas.href;
     const adapter=createBookingProviderWithAccess(scope,ms,{requireSecretariatInvitation:true,
       withInvitationWrite:async(effect,send)=>{
         const facts=effect.graphFacts!;
         const binding=crmPayloadDigest(facts);
         const configured=crmPayloadDigest({...facts,calendarId:"test-calendar",recipientHash:createHash("sha256").update(email).digest("hex")});
-        return send(()=>claimPilotInvitation(providerName,JSON.stringify({binding:configured,account:"fixture",url:target,tokenDigest:expectedToken}),
+        return send(()=>claimPilotInvitation(config.providerName,JSON.stringify({binding:configured,account:"fixture",url:target,tokenDigest:expectedToken}),
           {grantId:grant,binding,expiresAt:expiry},effect.tokenDigest,async()=>{if(rotationOpen||revoked)throw Error("not authorized");}));
       }});
     const create=(address=email)=>adapter.create({...write,kind:"teams",invitation:{email:address,name:""}});
-    await assert.rejects(create());providerName="azure";
+    await assert.rejects(create());config.providerName="azure";
     await assert.rejects(create("other@example.invalid"));
     expectedToken="f".repeat(64);await assert.rejects(create());expectedToken=tokenDigest;
     target=sas.href.replace("fixture.blob","other.blob");await assert.rejects(create());target=sas.href;
