@@ -102,12 +102,7 @@ async function adapter(session:AppSession,provider:BookingProviderName,options:B
         // This secret is provisioned only for a store outside ALL runtime
         // management, OIDC and broad store credentials. Never use a CRM store.
         await claimPilotInvitation(process.env.SECRETARIAT_INVITATION_PROVIDER, process.env.SECRETARIAT_INVITATION_CLAIM,
-          verified, effect.tokenDigest, async () => {
-            await assertConfirmedCalendarOpen(tx,scope(fresh),{sessionId:pilotSessionId,bookingId:effect.bookingId,
-              recipientEmail:effect.email,connectionId:effect.graphFacts!.connectionId,calendarId:effect.graphFacts!.calendarId,
-              revision:effect.graphFacts!.connectionRevision});
-            await authorizeSecretariatInvitationEffect(tx, pilotSessionId, effect);
-          });
+          verified, effect.tokenDigest, () => authorizeSecretariatInvitationEffect(tx, pilotSessionId, effect, true));
       });
     },options);},
     ...(options.authorize?{beforeWrite:()=>withBookingTransaction(session,async(tx,fresh)=>{await bookingResourceLock(tx,fresh);await options.authorize!(tx,fresh);},options)}:{})};

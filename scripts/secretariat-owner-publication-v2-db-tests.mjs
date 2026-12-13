@@ -674,6 +674,7 @@ try {
   await client.query('set session authorization neondb_owner');
   await client.query('set local role crm_website_sales_metadata_owner');
   await client.query('grant execute on function public.crm_secretariat_confirmed_calendar(uuid,uuid,text,uuid,uuid,uuid,bigint) to crm_booking_reconnect_writer_owner');
+  await client.query(await stage('dispatch_calendar_rights'));
   await client.query('reset role');
   await client.query(await stage('reconnect_connection_rights'));
   await client.query(await stage('refresh_connection_read'));
@@ -697,7 +698,13 @@ try {
   // the real PostgreSQL logins. The independent durable-commit test covers crash recovery.
   const scope={workspaceId:g.workspace_id,actorId:g.organizer_id},ownerSession={workspaceId:g.workspace_id,userId:g.organizer_id};
   const accountId=randomUUID(),calendar={id:g.calendar_id,name:'Synthetic',canWrite:true,canRead:true,protectedReadOnly:false,teamsSupported:true,meetSupported:false};
+  const markerBinding=hex(), markerExpiry=Date.now()+240000;
+  const markerUrl=new URL('https://fixture.blob.core.windows.net/secretariat-pilot/'+grant);
+  markerUrl.search=new URLSearchParams({spr:'https',sr:'b',sp:'c',se:new Date(markerExpiry).toISOString(),
+    skoid:'fixture',sktid:'fixture',skt:'fixture',ske:'fixture',skv:'fixture',sv:'fixture',sks:'b',sig:'fixture'});
   const env={NODE_ENV:'test',BOOKING_ENGINE_ENABLED:'1',BOOKING_MESSAGES_ENABLED:'1',SECRETARIAT_BOOKING_MESSAGE_POLICY_ENABLED:'1',
+    SECRETARIAT_INVITATION_PROVIDER:'azure',SECRETARIAT_INVITATION_CLAIM:JSON.stringify({account:'fixture',url:markerUrl.href,
+      binding:markerBinding,tokenDigest:createHash('sha256').update('renewed').digest('hex')}),
     SECRETARIAT_BOOKING_CONNECTION_ID:g.connection_id,OAUTH_TOKEN_ENCRYPTION_KEY:'synthetic'.repeat(5),MICROSOFT_CLIENT_ID:'fixture',MICROSOFT_CLIENT_SECRET:'fixture',
     BOOKING_TEST_BINDINGS_JSON:JSON.stringify([{workspaceId:g.workspace_id,userId:g.organizer_id,provider:'microsoft',accountId,calendarId:g.calendar_id}]),
     BOOKING_MAIL_TEST_BINDINGS_JSON:JSON.stringify([{workspaceId:g.workspace_id,userId:g.organizer_id,recipientEmail:syntheticEmail}])};
@@ -727,7 +734,13 @@ try {
         if(revokeAfterDispatch){
           await client.query('reset session authorization');
           await client.query('update public.crm_studio_source_grants set revoked_at=clock_timestamp() where id=$1',[source]);
-        }}
+        }
+        await bookingLogin();
+        const dispatchOpen=async op=>(await tx.queryOne('select public.crm_secretariat_dispatch_refresh_open($1,$2,$3,$4,$5) ok',
+          [s,b,op,recipientDigest,hash])).ok;
+        assert.equal(await dispatchOpen(randomUUID()),false);
+        assert.equal(await dispatchOpen(o),!revokeAfterDispatch);
+        return {grantId:grant,binding:markerBinding,expiresAt:markerExpiry};}
     });
     const connections=require('../src/lib/booking/connections.ts');
     const encrypted=connections.encryptBookingTokens(scope,'microsoft',{accessToken:'expired',refreshToken:'fixture'});
@@ -739,8 +752,12 @@ try {
       [refreshGrant,g.workspace_id,principal,g.actor_user_id,g.organizer_id,g.connection_id,g.connection_revision,createHash('sha256').update(encrypted).digest('hex'),refreshKey]);
     await client.query(`insert into booking_setup_sets(workspace_id,user_id,kind,communication) values($1,$2,'teams','{"enabled":true}')
       on conflict(workspace_id,user_id,kind) do update set communication=booking_setup_sets.communication||excluded.communication`,[g.workspace_id,g.organizer_id]);
-    let rotations=0,writes=0;
+    let rotations=0,writes=0,markers=0;
     globalThis.fetch=async(url,init)=>{const target=new URL(String(url));
+      if(target.hostname==='fixture.blob.core.windows.net'){
+        assert.equal(target.href,markerUrl.href);assert.equal(init.method,'PUT');markers++;
+        return new Response(null,{status:markers===1?201:412,headers:{etag:'"fixture"','x-ms-request-id':'fixture'}});
+      }
       if(target.host==='login.microsoftonline.com'){rotations++;return Response.json({access_token:'renewed',expires_in:3600});}
       assert.equal(target.host,'graph.microsoft.com');assert.equal(new Headers(init?.headers).get('authorization'),'Bearer renewed');
       if(target.pathname.endsWith('/calendarView'))return Response.json({value:[]});
@@ -764,7 +781,7 @@ try {
     revokeAfterDispatch=false;
     rotations=0;
     for(let i=0;i<2;i++){const record=await confirmBooking(ownerSession,bookingId,options);assert.equal(record.state,'confirmed',(await tx.queryOne('select error_code from booking_operations where id=$1',[record.operationId]))?.error_code);assert.equal(record.providerEventId,'fixture-event');}
-    assert.deepEqual([rotations,writes],[1,1]);
+    assert.deepEqual([rotations,writes,markers],[1,1,1]);
     assert.equal((await tx.queryOne('select count(*)::int n from booking_message_jobs where booking_id=$1',[bookingId])).n,0);
     console.log('PASS: confirmBooking, real SQL roles, one simulated refresh and invitation, replay zero, CRM jobs zero.');
   }finally{globalThis.fetch=network;for(const [k,v] of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
