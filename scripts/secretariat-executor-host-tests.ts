@@ -433,7 +433,11 @@ test("dispatch receipt binds the fresh confirmation proof to the actual Graph in
     connectionId:candidate.connectionId,connectionRevision:candidate.connectionRevision,accountId:id(64),
     bookingMarker:candidate.workspaceId+":"+id(63),operationId:id(62),transactionId:createHash("sha256").update(candidate.workspaceId+":"+id(62)).digest("hex"),
     isOnlineMeeting:true,onlineMeetingProvider:"teamsForBusiness",attendeeCount:1} as const;
-  const f=fixture();await bindInvitationDispatch(input,id(40),id(63),id(62),facts,f);
+  const f=fixture(), receipt=await bindInvitationDispatch(input,id(40),id(63),id(62),facts,f);
+  assert.equal(receipt.grantId,candidate.grantId);
+  assert.equal(receipt.binding,crmPayloadDigest({domain:"secretariat-outlook-create-v1",decision:digestSecretariatTestDecision(candidate),
+    confirmation:crmPayloadDigest(confirmation),proof:input.proof,signature:input.signature,graph:facts}));
+  assert.equal(receipt.expiresAt,Math.min((now+30)*1000,Date.parse(candidate.expiresAt)));
   assert.equal(f.statements.at(-1),"commit");
   for(const changed of [{...facts,subject:"Changed"},{...facts,calendarId:"other"},{...facts,recipientHash:"b".repeat(64)}]){
     const denied=fixture();
