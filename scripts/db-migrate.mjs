@@ -45,6 +45,7 @@ const reviewedNumber108Checksums = new Map([
   ["108_universal_booking", "97c2ce591e021467262e1ed5b54485e985f9cb0004f0df52dd8caf77e6ab6b56"],
 ]);
 const manualCutoverVersions = new Set([
+  "214_regular_secretariat_booking_caller",
   "202_website_sales_ireland",
   "203_website_sales_machine",
   "204_website_sales_studio",
@@ -84,6 +85,7 @@ const manualCutoverVersions = new Set([
   "114_customer_workspace_provisioning",
 ]);
 const migrationDependencies = new Map([
+  ["214_regular_secretariat_booking_caller", "111_booking_public_channels"],
   ["203_website_sales_machine", "202_website_sales_ireland"],
   ["204_website_sales_studio", "202_website_sales_ireland"],
   ["205_website_sales_lifecycle", ["203_website_sales_machine", "204_website_sales_studio"]],

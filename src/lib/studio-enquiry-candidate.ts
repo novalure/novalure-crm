@@ -1,6 +1,7 @@
 const candidateOrigin = "http://127.0.0.1:3000";
 const allowedCandidateRefs = [
   "refs/heads/codex/secretariat-owner-rights-pg17",
+  "refs/heads/codex/regular-secretariat-booking",
   "refs/heads/codex/studio-secretariat-booking-pilot-20261211",
   "refs/heads/codex/evelyn-crm-package4-integration",
   "refs/heads/codex/crm-outlook-main-integration-20261126",
