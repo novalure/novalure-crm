@@ -52,3 +52,17 @@ Wenn alle Vorbedingungen passen, bindet der Verantwortliche genau eine befristet
 | Produktion | LIVE_UNVERIFIED mit Ziel, erwartetem Stand und fehlgeschlagener Rücklesung | Release-Verantwortlicher lässt Routing und Live-Version prüfen und nutzt bei Bedarf den gebundenen Rückweg. |
 
 Melde Änderungen am Ergebnis einmal. Verwende geprüfte Originale für unveränderte Teile weiter. In die Liste gehören Referenzen und bereinigte Fehlercodes. Zugangsdaten, Antwortinhalte aus Kundenkonten und unbereinigte Protokolle bleiben im geschützten Betreiberbereich.
+
+### Modellzugang vor dem Review
+
+Der Release-Verantwortliche hält im selben Eintrag Betreiber und Vertretung mit Namen fest. Bei einem modellfreien Schritt vermerkt er den zugelassenen Weg. Bei einem Modellreview prüft der Gateway-Betreiber die geschützte Zuordnung der laufenden Version zu Team, Modell und Schlüsselversion. Er vergleicht das aktive Limit dieses Schlüssels abzüglich Verbrauch mit dem Höchstbedarf des Reviews und prüft das Teamguthaben getrennt. Unklare Zuordnung, fehlende Berechtigung und unzureichendes Budget stoppen den Start. Verwende aktuelle Metadaten und den Originalbeleg. Eine kostenpflichtige Testanfrage ist dafür entbehrlich.
+
+| Meldung | Zuständig und nächster Schritt |
+| --- | --- |
+| CONFIGURATION, 401 oder 403 | Gateway-Betreiber prüft die gebundene Version, Modellrichtlinie und Berechtigung. |
+| BUDGET, 402 oder REVIEW_KEY_BUDGET_HELD | Gateway-Betreiber prüft Schlüssellimit, Erneuerung und Teamguthaben. Eine Erhöhung erfordert eine eigene Kostenentscheidung. |
+| AVAILABILITY, 429, 5xx oder Zeitüberschreitung | Gateway-Betreiber prüft den Dienststatus und den ursprünglichen Auftrag. Vor einem Folgeschritt klärt er die bereits eingetretene Wirkung. |
+
+Bei Ausfall übernimmt die eingetragene Vertretung nach dokumentierter Übergabe innerhalb ihrer eigenen Rechte. Pro Department bleiben Dienstzugang, Mandant, Projekt, Aktion und Kanal einzeln gebunden. Der gemeinsame Ablauf erteilt keine fachlichen Rechte.
+
+CRM verwendet für die unabhängige Publikation den bestehenden modellfreien App-Betreiber. Die Modellprüfung entfällt für diesen Schritt. Die Pflichtprüfung des exakten Kandidaten, die unabhängige Freigabe und der Branchschutz gelten weiterhin.
