@@ -31,3 +31,38 @@ Verbindlicher Eigentümernachtrag vom **28. November 2026** für **Evelyn und No
 9. **Produktionswirkungen passend absichern.** Prüfe vor der tatsächlichen Wirkung Zielidentität, Rechte/Scope, relevante Qualität und Sicherheit, Kostenrahmen sowie anwendbare Sicherungs-/Restore-, Rollback-, Monitoring- und Konfliktkontrollen. Die acht Produktionskategorien bleiben erhalten und verwenden weiterhin gültige Belege. Eine reine UI-/Quellenänderung verlangt keinen unveränderten kompletten Restore, Credential-Bootstrap oder fremden Kundenablauf. Erfinde keine Fristen, Einzelintents oder Wiederholungsprüfungen für gewöhnliche lokale Entwicklung. Tests, Preview und Produktion erhalten getrennte Ergebnisse; fehlende oder fehlgeschlagene Pflichtbelege werden niemals PASS.
 
 Die ausdrücklich beauftragte Umsetzung dieses Nachtrags ist eine Governance-/CI-Änderung mit hohem Risiko. Sie ist keine Freigabe zum Umgehen eigener technischer Gates, kein Administrator-Bypass und keine neue bezahlte Verpflichtung.
+
+## Übergabe und Start des unabhängigen App-Checks
+
+Der Release-Verantwortliche führt den Kandidaten von der Vorbereitung bis zur Rückgabe. Trage vor der ersten Zuteilung seinen Namen oder eindeutigen Betreiberchat und eine benannte Vertretung in die bestehende Abschlussliste ein. Bei Übergabe bestätigt die Vertretung dort die Übernahme mit Zeitpunkt, Revision, offenen Wirkungen und nächstem Schritt. Bis dahin bleibt der bisherige Verantwortliche zuständig. Unabhängiger Prüfer, Publikationsbeobachter und ausführender Betreiber behalten ihre jeweiligen Aufgaben.
+
+Vor der Reservierung liest der Verantwortliche PR, Base, Head, Ziel und Pflichtchecks aus der Quelle zurück. Er ordnet den unabhängigen Originalentscheid und wiederverwendete Belege ihrem tatsächlichen Umfang zu. Der Betreiber bestätigt den vorgesehenen Startweg, seine aktuelle Berechtigung und die Verfügbarkeit von Host, Kontingent und gemeinsamem Signer. Ein vorhandener gültiger Check der erwarteten App auf dieser Revision schließt den Schritt ab. Ist ein Start bereits erfolgt oder sein Ergebnis unklar, klärt der Betreiber zuerst den ursprünglichen Lauf. Ein gültiger Vorentscheid allein erlaubt keine Veröffentlichung.
+
+Für Novalure CRM verwendet der bestehende CRM-App-Betreiber den geschützten, modellfreien Publisher der App 5228093 mit dem für den Kandidaten geprüften Binder. Der erfolgreiche Check 151196282137 belegt diesen Ablauf für seine damalige Revision. Bei #163 lehnte die automatische Ausführungsprüfung den kombinierten Start vor dem Prozessbeginn mit „blocked by policy“ ab. Der Betreiber las null gestartete Prozesse und null veröffentlichte Checks zurück. Eine offizielle Freigabe für diesen abgelehnten Start ist offen. Der Betreiber klärt sie über den [OpenAI-Support](https://help.openai.com/).
+
+Wenn alle Vorbedingungen passen, bindet der Verantwortliche genau eine befristete Zuteilung an Betreiber und Kandidat. Der Betreiber prüft unmittelbar vor dem Start die Bindung und die erforderliche unabhängige Publikationsentscheidung. Nach dem Start liest er App-ID, Head, Check-ID und Ergebnis zurück, bestätigt das Ende eigener temporärer Berechtigungen und gibt die Zuteilung in derselben Liste zurück.
+
+| Stufe | Wertfreie Meldung in der Abschlussliste | Zuständigkeit und nächster Schritt |
+| --- | --- | --- |
+| Pflichtprüfung | CI_FAILED mit Lauf, Job und erstem fehlerhaften Schritt | Quellverantwortlicher prüft den Originalfehler und erneuert die betroffenen Nachweise. |
+| Kontingent | BUDGET_UNCONFIRMED mit Dienst und offenem Kostenrahmen | Release-Verantwortlicher klärt das vorhandene Kontingent vor einem kostenwirksamen Start. |
+| Host lehnt Start ab | HOST_START_DENIED mit Uhrzeit, abgelehnter Operation, bereinigtem Fehlercode und beobachteter Wirkung | Betreiber prüft Prozess und App-Check lesend, gibt das Fenster zurück und dokumentiert die offizielle Klärung. Bei einer offenen Codex-Richtlinienablehnung gehört die Fallreferenz des OpenAI-Supports in die private Abschlussliste. Der Start bleibt bis zur Klärung gesperrt. |
+| App-Freigabe | APP_APPROVAL_HELD mit Head und fehlender Entscheidung oder Check-ID | Unabhängiger Beobachter klärt den Befund. Der Betreiber gleicht bei unbekanntem Ergebnis den ursprünglichen Check und temporäre Berechtigungen ab. |
+| Deployment | DEPLOYMENT_UNVERIFIED mit Deployment-ID und beobachtetem Zustand | Deployment-Betreiber prüft dieselbe Version, Schutz und Health vor dem Umschalten. |
+| Produktion | LIVE_UNVERIFIED mit Ziel, erwartetem Stand und fehlgeschlagener Rücklesung | Release-Verantwortlicher lässt Routing und Live-Version prüfen und nutzt bei Bedarf den gebundenen Rückweg. |
+
+Melde Änderungen am Ergebnis einmal. Verwende geprüfte Originale für unveränderte Teile weiter. In die Liste gehören Referenzen und bereinigte Fehlercodes. Zugangsdaten, Antwortinhalte aus Kundenkonten und unbereinigte Protokolle bleiben im geschützten Betreiberbereich.
+
+### Modellzugang vor dem Review
+
+Der Release-Verantwortliche hält im selben Eintrag Betreiber und Vertretung mit Namen fest. Bei einem modellfreien Schritt vermerkt er den zugelassenen Weg. Bei einem Modellreview prüft der Gateway-Betreiber die geschützte Zuordnung der laufenden Version zu Team, Modell und Schlüsselversion. Er vergleicht das aktive Limit dieses Schlüssels abzüglich Verbrauch mit dem Höchstbedarf des Reviews und prüft das Teamguthaben getrennt. Unklare Zuordnung, fehlende Berechtigung und unzureichendes Budget stoppen den Start. Verwende aktuelle Metadaten und den Originalbeleg. Eine kostenpflichtige Testanfrage ist dafür entbehrlich.
+
+| Meldung | Zuständig und nächster Schritt |
+| --- | --- |
+| CONFIGURATION, 401 oder 403 | Gateway-Betreiber prüft die gebundene Version, Modellrichtlinie und Berechtigung. |
+| BUDGET, 402 oder REVIEW_KEY_BUDGET_HELD | Gateway-Betreiber prüft Schlüssellimit, Erneuerung und Teamguthaben. Eine Erhöhung erfordert eine eigene Kostenentscheidung. |
+| AVAILABILITY, 429, 5xx oder Zeitüberschreitung | Gateway-Betreiber prüft den Dienststatus und den ursprünglichen Auftrag. Vor einem Folgeschritt klärt er die bereits eingetretene Wirkung. |
+
+Bei Ausfall übernimmt die eingetragene Vertretung nach dokumentierter Übergabe innerhalb ihrer eigenen Rechte. Pro Department bleiben Dienstzugang, Mandant, Projekt, Aktion und Kanal einzeln gebunden. Der gemeinsame Ablauf erteilt keine fachlichen Rechte.
+
+CRM verwendet für die unabhängige Publikation den bestehenden modellfreien App-Betreiber. Die Modellprüfung entfällt für diesen Schritt. Die Pflichtprüfung des exakten Kandidaten, die unabhängige Freigabe und der Branchschutz gelten weiterhin.
