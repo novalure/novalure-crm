@@ -5,7 +5,9 @@ import {test} from 'node:test';
 import pg from 'pg';
 import {startLocalSalesDb,applySalesSchema,LocalSalesPool} from './lib/local-sales-db.mjs';
 import {registerAutonomousCrmAccess,type AutonomousCrmRegistration} from '../src/lib/crm-autonomous-registration';
-import {handleAutonomousCrmModules,autonomousModuleDelegationDomain,autonomousModuleReconciliationDomain} from '../src/lib/crm-autonomous-modules';
+import {registerAutonomousCrmAccessFromOperator} from '../src/lib/crm-autonomous-registration';
+import {inquiryAgent,inquiryRegistrationPin} from '../src/lib/crm-assigned-inquiry';
+import {handleAutonomousCrmModules,autonomousModuleDelegationDomain,autonomousModuleReceiverDomain,autonomousModuleReconciliationDomain} from '../src/lib/crm-autonomous-modules';
 import {handleAutonomousCrmNonexecution,autonomousNonexecutionDomain} from '../src/lib/crm-autonomous-nonexecution';
 import {crmPayloadDigest} from '../src/lib/crm-command';
 import { handleWorkspaceTaskAccess, workspaceTaskAccessContract, workspaceTaskReceiverDomain } from "../src/lib/crm-workspace-task-access";
@@ -391,6 +393,79 @@ test('Core Task V2 installation preserves original owners, setup capability and 
     await c.query(`begin;grant create on schema public to ${meta};grant ${meta} to neondb_owner with admin false,inherit false,set true;set local role ${meta};set local neon.project_id='long-fog-84900593';set local neon.branch_id='br-summer-mountain-bh7w67e3'`);await c.query(await sql('evelyn_autonomous_preview_qa'));await c.query(`reset role;revoke create on schema public from ${meta};revoke ${meta} from neondb_owner granted by current_user;commit`);
    }catch(e){await c.query('rollback');throw e;}finally{c.release();}
    await provision(registration());assert.deepEqual(await profile(),before);
+  });
+  await t.test('one existing assigned inquiry through Core, unchanged task grant and no buyer writes',async()=>{
+   const contact=randomUUID(),lead=randomUUID(),listing=randomUUID(),unit=randomUUID(),inquiry=randomUUID();
+   const policy=(await readFile('migrations/155_web_expose.sql','utf8')).match(/alter table property_inquiries enable row level security;[\s\S]*?grant select on property_inquiries to novalure_tenant_app;/);
+   assert.ok(policy);
+   const w=CRM_MACHINE_WORKSPACE_ID;
+   const developer=randomUUID();
+   await db.admin.query("insert into organizations(id,workspace_id,project_id,name,type) values($1,$2,$3,'SYNTHETIC developer','Bauträger')",[developer,w,project]);
+   await db.admin.query("update projects set developer_organization_id=$1 where id=$2",[developer,project]);
+   await db.admin.query("insert into contacts(id,workspace_id,project_id,name,role) values($1,$2,$3,'SYNTHETIC','Käufer')",[contact,w,project]);
+   await db.admin.query("insert into leads(id,workspace_id,project_id,contact_id,type) values($1,$2,$3,$4,'Käufer')",[lead,w,project,contact]);
+   await db.admin.query("insert into seller_listings(id,workspace_id,project_id,title,address,region,object_type,area_sqm,mandate_ends_at) values($1,$2,$3,'SYNTHETIC','Test','Test','Wohnung',70,current_date+1)",[listing,w,project]);
+   await db.admin.query("insert into property_units(id,workspace_id,project_id,unit_number) values($1,$2,$3,'SYNTHETIC')",[unit,w,project]);
+   await db.admin.query("insert into property_inquiries(id,workspace_id,project_id,property_id,unit_id,contact_id,lead_id) values($1,$2,$3,$4,$5,$6,$7)",[inquiry,w,project,listing,unit,contact,lead]);
+   const reader=generateKeyPairSync('ed25519');
+   const input=registration({departmentId:'REAL_ESTATE_OPERATIONS',agentId:inquiryAgent(inquiry,listing,unit,developer),
+    publicKey:reader.publicKey.export({format:'der',type:'spki'}).toString('base64url'),
+    taskId:randomUUID(),sourceId:lead,entity:'BuyerLead',scopes:['crm.leads.read'],expiresAt:new Date(Date.now()+600000).toISOString(),
+    module:{...parent.module!,readFields:['type'],writeFields:[]}});
+   const c=await owner!.connect();
+   try{
+    await c.query(`grant ${meta} to neondb_owner with admin false,inherit false,set true`);
+    const stage=await sql('evelyn_assigned_inquiry_read');
+    await c.query(`begin;set local role ${meta}`);
+    await assert.rejects(c.query(stage),/INQUIRY_INSTALLER_REQUIRED/);
+    await c.query('rollback');
+    await c.query(`begin;set local role ${meta}`);
+    await c.query("select set_config('novalure.assigned_inquiry_pin',$1,true)",[inquiryRegistrationPin(input)]);
+    await assert.rejects(c.query(stage),/INQUIRY_RLS_REQUIRED/);
+    await c.query('rollback');
+    await db.admin.query(policy[0]);
+    await c.query(`begin;set local role ${meta}`);
+    await c.query("select set_config('novalure.assigned_inquiry_pin',$1,true)",[inquiryRegistrationPin(input)]);
+    await c.query(stage);
+    await c.query('commit');
+    const register=(extra:Partial<AutonomousCrmRegistration>)=>registerAutonomousCrmAccessFromOperator(c,{...input,...extra});
+    await assert.rejects(register({taskId:randomUUID()}),/autonomous_core_task_or_assigned_inquiry/);
+    await assert.rejects(register({publicKey}),/INQUIRY_DEDICATED_KEY_REQUIRED/);
+    await assert.rejects(register({agentId:inquiryAgent(randomUUID(),listing,unit,developer)}),/INQUIRY_SCOPE_DENIED/);
+    await assert.rejects(register({agentId:inquiryAgent(inquiry,listing,unit,randomUUID())}),/INQUIRY_SCOPE_DENIED/);
+    await assert.rejects(register({module:{...input.module!,readFields:['type','contactId']}}),/INQUIRY_SCOPE_DENIED/);
+    await register({});
+   }finally{await c.query(`rollback;reset role;revoke ${meta} from neondb_owner granted by current_user`);c.release();}
+   const request=async(command=body(),bound=true)=>{
+    const now=Math.floor(Date.now()/1000),pins={receiverDeploymentId:'dpl_SyntheticInquiry',receiverRevision:'a'.repeat(40)};
+    const env={...auth().env,VERCEL:'1',VERCEL_ENV:'production',VERCEL_PROJECT_ID:studioEnquiryProject,
+      VERCEL_DEPLOYMENT_ID:pins.receiverDeploymentId,VERCEL_GIT_COMMIT_SHA:pins.receiverRevision} as NodeJS.ProcessEnv;
+    const payload=Buffer.from(JSON.stringify({issuedAt:now,expiresAt:now+60,nonce:randomUUID(),
+      requestHash:crmPayloadDigest(command),...(bound?pins:{})})).toString('base64url');
+    const signature=sign(null,Buffer.from([bound?autonomousModuleReceiverDomain:autonomousModuleDelegationDomain,input.grantId,payload].join('.')),reader.privateKey);
+    const delegation=['v1',input.grantId,payload,signature.toString('base64url')].join('.');
+    const result=await handleAutonomousCrmModules(new Request('https://crm.invalid/api/integrations/evelyn/access',{
+      method:'POST',headers:{authorization:'Bearer '+bearer,'content-type':'application/json','x-evelyn-delegation':delegation},
+      body:JSON.stringify(command)}),{pool:db.pool as unknown as TenantPool,machineAuth:{...auth(),env}});
+    return {status:result.status,body:await result.json()};
+   };
+   assert.equal((await request(body(),false)).status,403);
+   const desc=await request(body('DescribeAssignment'));
+   assert.equal(desc.status,200,JSON.stringify(desc.body));
+   assert.deepEqual(desc.body.data.readFields,['type']);
+   assert.deepEqual(desc.body.data.writeFields,[]);
+   assert.deepEqual(desc.body.data.operations.sort(),['DescribeAssignment','Read']);
+   const result=await request();
+   assert.equal(result.status,200);
+   assert.deepEqual(Object.keys(result.body.data).sort(),['type','updatedAt','version']);
+   assert.equal(result.body.data.type,'Käufer');
+   assert.notEqual((await request(body('Update',{status:'Neu'},1))).status,200);
+   await db.admin.query("update projects set developer_organization_id=null where id=$1",[project]);
+   assert.equal((await request()).status,403);
+   await db.admin.query("update projects set developer_organization_id=$1 where id=$2",[developer,project]);
+   await db.admin.query("update property_inquiries set status='archived' where id=$1",[inquiry]);
+   assert.equal((await request()).status,403);
+   assert.equal((await call(parent.grantId)).status,200);
   });
  }finally{await closeLocalTestPool();await owner?.end();await db.stop();}
 });

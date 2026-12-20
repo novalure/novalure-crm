@@ -18,6 +18,7 @@ import { autonomousModuleContract,autonomousModuleMaximumBytes,autonomousModuleO
 import { readAutonomousModule,writeAutonomousModule,autonomousModuleExists,assertAutonomousModuleRelations,type AutonomousModuleGrant } from "./crm-autonomous-module-storage";
 import { assertAndConsumeAutonomousBusinessAuthority } from "./crm-autonomous-business-authority";
 import { assertAutonomousReceiver,parseAutonomousReceiverPins,autonomousReceiverProofFields } from "./crm-autonomous-receiver";
+import { inquiryPrefix } from "./crm-assigned-inquiry";
 import {resolveAutonomousPreview,verifyAutonomousPreviewToken,assertAutonomousPreviewReceiver,autonomousPreviewIdentity,type AutonomousPreviewReceiver} from "./crm-autonomous-preview-auth";
 
 export const autonomousModuleDelegationDomain=`${autonomousModuleContract}.POST.${autonomousAccessPath}`;
@@ -39,6 +40,7 @@ function verifyDelegation(d:ReturnType<typeof delegation>,grant:AutonomousModule
  try{p=JSON.parse(Buffer.from(d.payload,"base64url").toString("utf8")) as Record<string,unknown>;}catch{denied("DELEGATION_INVALID",401);}
  if(!p||typeof p!=="object"||Array.isArray(p))denied("DELEGATION_INVALID",401);
  const receiver=parseAutonomousReceiverPins(p);
+ if(grant.entity==="BuyerLead"&&grant.agent_id.startsWith(inquiryPrefix)&&(!receiver||preview||!readOnly(body.operation)))denied();
  const keys=["expiresAt","issuedAt","nonce","requestHash",...(receiver?autonomousReceiverProofFields:[])].sort().join(",");
  if(Object.keys(p).sort().join(",")!==keys)denied("DELEGATION_INVALID",401);
  try{const key=createPublicKey({key:Buffer.from(grant.delegation_public_key,"base64url"),format:"der",type:"spki"});

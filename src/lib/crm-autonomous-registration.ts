@@ -1,4 +1,5 @@
 import "server-only";
+import { assignedInquirySql, inquiryPrefix, inquiryRegistrationPin } from "./crm-assigned-inquiry";
 import { createPublicKey } from "node:crypto";
 import { assertCrmUuid, crmPayloadDigest } from "./crm-command";
 import { CRM_MACHINE_AUDIENCE, CRM_MACHINE_ENVIRONMENT, CRM_MACHINE_ISSUER,
@@ -169,6 +170,12 @@ export async function registerAutonomousCrmAccessFromOperator(connection: Bootst
       and data_purpose='crm_sales' and type=any($4::text[]) for share`,
     [input.sourceId, CRM_MACHINE_WORKSPACE_ID, input.projectId, [...types]])).rows[0];
     if (!lead) throw new Error("AUTONOMOUS_SOURCE_TYPE_DENIED");
+    if (input.agentId.startsWith(inquiryPrefix)) {
+      inquiryRegistrationPin(input);
+      const matches = await connection.query(assignedInquirySql + " for share of i,s,u,l,p,o",
+        [CRM_MACHINE_WORKSPACE_ID,input.projectId,input.sourceId,input.agentId]);
+      if (matches.rows.length !== 1) throw new Error("INQUIRY_SCOPE_DENIED");
+    }
     const owners = (await connection.query(`select r.rolname as registrar,count(*)::integer as owned_tables,
       r.rolsuper,r.rolbypassrls from pg_class c join pg_namespace n on n.oid=c.relnamespace
       join pg_roles r on r.oid=c.relowner where n.nspname='public'
@@ -183,6 +190,16 @@ export async function registerAutonomousCrmAccessFromOperator(connection: Bootst
     const role = (await connection.query("select pg_has_role(session_user,$1::name,'SET') as allowed", [owner.registrar])).rows[0];
     if (role?.allowed !== true) throw new Error("AUTONOMOUS_REGISTRAR_ROLE_UNAVAILABLE");
     await connection.query(`set local role "${owner.registrar}"`);
+    if (input.agentId.startsWith(inquiryPrefix)) {
+      const reused = await connection.query("select 1 from public.crm_autonomous_access_grants where delegation_public_key=$1 and id<>$2::uuid limit 1", [input.publicKey,input.grantId]);
+      if (reused.rows.length) throw new Error("INQUIRY_DEDICATED_KEY_REQUIRED");
+      const existing = await connection.query(`select 1 from public.crm_autonomous_workloads
+        where id=$1::uuid and actor_user_id=$2::uuid and identity_id='EVELYN_CRM_AUTONOMOUS_INTERNAL_IDENTITY'
+          and not disabled and not kill_switch_active and revoked_at is null and not_before<=now()
+          and (expires_at is null or expires_at>=$3::timestamptz) for share`,
+        [input.workloadId,input.workloadActorId,input.expiresAt]);
+      if (existing.rows.length!==1) throw new Error("INQUIRY_WORKLOAD_REQUIRED");
+    }
     const receipt = await registerInTransaction(connection, input, validation, sourceLocked);
     await connection.query("commit");
     return receipt;
