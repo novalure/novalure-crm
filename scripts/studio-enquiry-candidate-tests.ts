@@ -10,6 +10,7 @@ const productionHost = "ep-synthetic-production-456-pooler.eu-west-2.aws.neon.te
 const package4Ref = "refs/heads/codex/evelyn-crm-package4-integration";
 const secretariatRef = "refs/heads/codex/studio-secretariat-booking-pilot-20261211";
 const ownerRightsRef = "refs/heads/codex/secretariat-owner-rights-pg17";
+const assignedInquiryRef = "refs/heads/codex/assigned-property-inquiry-read-20261220";
 const outlookRef = "refs/heads/codex/crm-outlook-main-integration-20261126";
 const workflowPath = "novalure/novalure-crm/.github/workflows/livegang-e2e.yml";
 
@@ -37,7 +38,7 @@ function profile(ref = package4Ref): NodeJS.ProcessEnv {
 const request = (url = origin + pathname, method = "POST") => ({ url, method });
 
 test("only the complete local Actions profile yields public target coordinates", () => {
-  for (const ref of [package4Ref, outlookRef, secretariatRef, ownerRightsRef]) {
+  for (const ref of [package4Ref, outlookRef, secretariatRef, ownerRightsRef, assignedInquiryRef]) {
     const env = profile(ref);
     assert.deepEqual(studioEnquiryCandidateBinding(env), {
       host: qaHost, name: "neondb", role: "novalure_app", project: "synthetic-candidate-123", branch: "br-synthetic-candidate-123",
@@ -65,6 +66,10 @@ test("only the exact workflow on the selected candidate branch can activate the 
   ownerRights.GITHUB_WORKFLOW_REF = `${workflowPath}@${secretariatRef}`;
   assert.equal(studioEnquiryCandidateBinding(ownerRights), null);
   assert.equal(studioEnquiryCandidateBinding(profile(ownerRightsRef + "-other")), null);
+  const inquiry = profile(assignedInquiryRef);
+  inquiry.GITHUB_WORKFLOW_REF = `${workflowPath}@${ownerRightsRef}`;
+  assert.equal(studioEnquiryCandidateBinding(inquiry), null);
+  assert.equal(studioEnquiryCandidateBinding(profile(assignedInquiryRef + "-other")), null);
 
   const foreign = profile("refs/heads/codex/crm-outlook-main-integration-20261127");
   assert.equal(studioEnquiryCandidateBinding(foreign), null);

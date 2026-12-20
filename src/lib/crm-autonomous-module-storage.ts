@@ -6,6 +6,7 @@ import { savePropertyViewingInTransaction } from "./db/property-sales-repositori
 import { autonomousModuleLeadTypeCondition, type AutonomousModuleEntity, type AutonomousModuleRequest } from "./crm-autonomous-module-contract";
 import { parseOfferContent } from "./offer-workflow";
 import { createHash } from "node:crypto";
+import { assignedInquirySql, inquiryPrefix } from "./crm-assigned-inquiry";
 
 export type AutonomousModuleGrant = {
  id:string;workload_id:string;workspace_id:string;actor_user_id:string;project_id:string;source_id:string;
@@ -42,6 +43,17 @@ function normalize(value:unknown):unknown{
 }
 export async function readAutonomousModule(tx:TenantTransaction,grant:AutonomousModuleGrant,fields:readonly string[],lock:"share"|"update"="share"){
  const {d,where}=target(grant);
+ if(grant.entity==="BuyerLead" && grant.agent_id.startsWith(inquiryPrefix)){
+  if(grant.department_id!=="REAL_ESTATE_OPERATIONS" || grant.lifecycle_mode!=="EXISTING" ||
+     grant.delegation_kind!=="DEPARTMENT" || grant.parent_grant_id!==null || grant.write_fields.length ||
+     grant.scopes.length!==1 || grant.scopes[0]!=="crm.leads.read" || grant.read_fields.length!==1 ||
+     grant.read_fields[0]!=="type" || fields.some(f=>f!=="type") || lock!=="share")denied();
+  const match=await tx.query(assignedInquirySql,[grant.workspace_id,grant.project_id,grant.source_id,grant.agent_id]);
+  if(match.length!==1)denied();
+  const row=match[0]!;
+  return normalize({...(fields.length?{type:row.type}:{}),version:assertExpectedVersion(Number(row.version)),
+    updatedAt:row.updatedAt}) as Record<string,unknown>;
+ }
  if(fields.some(f=>!(f in d.fields)))denied();
  const selected=[...new Set(fields)].filter(f=>f!=="version").map(f=>`${d.fields[f]} as "${f}"`);
  const from=grant.entity==="Communication"?"public.crm_read_autonomous_communication($4::uuid)":d.table;
