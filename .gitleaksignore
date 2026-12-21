@@ -276,3 +276,17 @@ c3ed8daa7cf9a0b5baf223d4f9cf4e1dd259afe7:qa/project-wizard-fields-20261105/prefl
 c3ed8daa7cf9a0b5baf223d4f9cf4e1dd259afe7:qa/project-wizard-fields-20261105/preflight/fixed-uncontracted-core-wizard-assumption.json:generic-api-key:964
 c3ed8daa7cf9a0b5baf223d4f9cf4e1dd259afe7:qa/project-wizard-fields-20261105/preflight/fixed-uncontracted-core-wizard-assumption.json:generic-api-key:973
 c3ed8daa7cf9a0b5baf223d4f9cf4e1dd259afe7:qa/project-wizard-fields-20261105/preflight/fixed-uncontracted-core-wizard-assumption.json:generic-api-key:997
+# Reviewed pilot history: SHA-256 fingerprints of PostgreSQL policy expressions and a synthetic SQL function identifier.
+3a454fcd7393ae581181ee85b23ba659d3669c0e:scripts/secretariat-owner-publication-v2-db-tests.mjs:generic-api-key:199
+3a454fcd7393ae581181ee85b23ba659d3669c0e:migrations/staged/studio_secretariat_booking_hold_rights.sql:generic-api-key:35
+3a454fcd7393ae581181ee85b23ba659d3669c0e:migrations/staged/studio_secretariat_booking_hold_rights.sql:generic-api-key:36
+3a454fcd7393ae581181ee85b23ba659d3669c0e:migrations/staged/studio_secretariat_booking_hold_rights.sql:generic-api-key:37
+3a454fcd7393ae581181ee85b23ba659d3669c0e:migrations/staged/studio_secretariat_booking_hold_rights.sql:generic-api-key:38
+3a454fcd7393ae581181ee85b23ba659d3669c0e:migrations/staged/studio_secretariat_booking_hold_rights.sql:generic-api-key:39
+3a454fcd7393ae581181ee85b23ba659d3669c0e:migrations/staged/studio_secretariat_booking_hold_rights.sql:generic-api-key:40
+3a454fcd7393ae581181ee85b23ba659d3669c0e:migrations/staged/studio_secretariat_booking_hold_rights.sql:generic-api-key:41
+3a454fcd7393ae581181ee85b23ba659d3669c0e:migrations/staged/studio_secretariat_booking_hold_rights.sql:generic-api-key:42
+3a454fcd7393ae581181ee85b23ba659d3669c0e:migrations/staged/studio_secretariat_booking_hold_rights.sql:generic-api-key:43
+3a454fcd7393ae581181ee85b23ba659d3669c0e:migrations/staged/studio_secretariat_booking_hold_rights.sql:generic-api-key:44
+3a454fcd7393ae581181ee85b23ba659d3669c0e:migrations/staged/studio_secretariat_booking_hold_rights.sql:generic-api-key:45
+3a454fcd7393ae581181ee85b23ba659d3669c0e:migrations/staged/studio_secretariat_booking_hold_rights.sql:generic-api-key:46
