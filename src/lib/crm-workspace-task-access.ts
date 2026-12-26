@@ -30,6 +30,7 @@ type TaskStatusReceipt = { taskId: string; status: TaskStatus; version: number; 
 type CommandHeader = { contractVersion: typeof workspaceTaskAccessContract; correlationId: string; idempotencyKey: string };
 type Command = CommandHeader & (
   | { operation: "CountOpenTasks"; expectedVersion: null; patch: Record<string, never> }
+  | { operation: "ReadMarketingReview"; expectedVersion: null; patch: Record<string, never> }
   | { operation: "ListOpenTasks"; expectedVersion: null; patch: Record<string, never> }
   | { operation: "ReadTaskStatus"; expectedVersion: null; patch: { taskId: string } }
   | { operation: "UpdateTaskStatus"; expectedVersion: number; patch: { taskId: string; status: TaskStatus } }
@@ -51,7 +52,7 @@ function parseCommand(value: unknown): Command {
   const request = exactObject(value, fields);
   if (request.contractVersion !== workspaceTaskAccessContract || !uuidV4.test(String(request.idempotencyKey))) denied("INVALID_REQUEST", 400);
   assertCrmUuid(request.correlationId);
-  if ((request.operation === "CountOpenTasks" || request.operation === "ListOpenTasks") && request.expectedVersion === null)
+  if ((request.operation === "CountOpenTasks" || request.operation === "ListOpenTasks" || request.operation === "ReadMarketingReview") && request.expectedVersion === null)
     exactObject(request.patch, []);
   else if (request.operation === "ReadTaskStatus" && request.expectedVersion === null) {
     const patch = exactObject(request.patch, ["taskId"]);
@@ -176,6 +177,47 @@ async function listOpenTasks(tx: TenantTransaction, workspaceId: string) {
   return { asOf, total, tasks };
 }
 
+/** Fixed, aggregate-only projection. No CRM content, contact fields or free text cross the boundary. */
+export async function readMarketingReview(tx: TenantTransaction, workspace: string, project: string, site: string) {
+  const row = await tx.queryOne<{
+    taskId: string; reportId: string; ownerId: string | null; status: string; dueAt: Date | null;
+    asOf: Date; observedAt: Date; planned: number; inProgress: number; verified: number; dismissed: number;
+    expected: number; title: boolean; heading: boolean; description: boolean;
+  }>(`with latest as (
+      select r.* from crm_seo_reports r join crm_seo_sites s
+        on (s.workspace_id,s.project_id,s.id)=(r.workspace_id,r.project_id,r.site_id)
+      where r.workspace_id=$1::uuid and r.project_id=$2::uuid and r.site_id=$3::uuid
+        and s.site_url='https://www.novalure.eu' and crm_project_access(r.workspace_id,r.project_id,false)
+      order by r.generated_at desc,r.imported_at desc,r.id desc limit 1
+    )
+    select t.id as "taskId",r.id as "reportId",t.owner_user_id as "ownerId",t.status,t.due_at as "dueAt",
+      statement_timestamp() as "asOf",r.generated_at as "observedAt",a.*,jsonb_array_length(r.report->'actions') as expected,
+      r.report->'findings' @> '[{"code":"TITLE_AUDIENCE"}]' as title,
+      r.report->'findings' @> '[{"code":"H1_SERVICE"}]' as heading,
+      r.report->'findings' @> '[{"code":"DESCRIPTION_HANDOVER"}]' as description
+    from latest r join tasks t on (t.workspace_id,t.project_id,t.id)=(r.workspace_id,r.project_id,r.review_task_id)
+      and t.metadata->>'seoReviewKey'=r.review_key and t.metadata->>'seoSiteId'=r.site_id::text
+    cross join lateral (
+      select count(*) filter(where status='planned')::int as planned,
+        count(*) filter(where status='in_progress')::int as "inProgress",
+        count(*) filter(where status='verified')::int as verified,
+        count(*) filter(where status='dismissed')::int as dismissed
+      from crm_seo_actions where workspace_id=r.workspace_id and project_id=r.project_id and report_id=r.id
+    ) a
+    where ${internalTask} and ${readableTask} and ${enabledTasks}
+      and r.data_classification='NOVALURE_INTERNAL' and r.data_purpose='crm_sales'
+      and not exists (select 1 from public.workspace_module_settings where workspace_id=t.workspace_id and module_key='analytics' and not enabled)
+      and r.report->'pages'->0->>'url'='https://www.novalure.eu/en'
+      and jsonb_array_length(r.report->'pages')=1 and r.generated_at <= statement_timestamp()`,
+    [workspace,project,site]);
+  if (!row) denied();
+  const { expected, ...fields } = row;
+  if (expected < 1 || row.planned + row.inProgress + row.verified + row.dismissed !== expected ||
+      !["open","done"].includes(row.status)) denied();
+  return { ...fields, projectId: project, siteId: site, asOf: timestamp(row.asOf), observedAt: timestamp(row.observedAt),
+    dueAt: row.dueAt ? timestamp(row.dueAt) : null };
+}
+
 /** Production-only receiver for the separate workspace task grant. */
 export async function handleWorkspaceTaskAccess(request: Request, options: Options = {}): Promise<Response> {
   const headers = { "Cache-Control": "private, no-store" };
@@ -233,6 +275,19 @@ export async function handleWorkspaceTaskAccess(request: Request, options: Optio
     const result = await withCrmRead(session, async (tx, fresh) => {
       if (fresh.role !== "agent" || fresh.productRole !== "novalure_operator" || !hasProductCapability(fresh.productRole, "novalure:internal"))
         denied();
+      if (command.operation === "ReadMarketingReview") {
+        await beginAccess(tx);
+        const binding = env.EVELYN_MARKETING_REVIEW_READ;
+        const [boundGrant, workspaceId, actor, projectId, siteId, until] = (binding ?? "").split(":");
+        if (!binding || binding.split(":").length !== 6 || boundGrant !== grant.id || workspaceId !== fresh.workspaceId ||
+            actor !== fresh.userId || !projectId || !siteId || !until || !/^[0-9]{10}$/.test(until) || now() >= Number(until)) denied();
+        assertCrmUuid(projectId); assertCrmUuid(siteId);
+        const data = await readMarketingReview(tx, workspaceId, projectId, siteId);
+        if (!data || binding !== env.EVELYN_MARKETING_REVIEW_READ || now() >= Number(until)) denied();
+        const auditReference = randomUUID();
+        await recordAccess(tx, auditReference);
+        return { data, auditReference, replayed: false };
+      }
       if (command.operation === "CountOpenTasks" || command.operation === "ListOpenTasks") {
         await beginAccess(tx);
         const data = command.operation === "ListOpenTasks" ? await listOpenTasks(tx, fresh.workspaceId) :
