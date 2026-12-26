@@ -66,15 +66,43 @@ const localDate = value => {
 async function current() { const value = await api(main, scoped()); assert.equal(value.status, 200, value.body.code); return value.body; }
 async function stage(value) { await panel().getByLabel('Nächster Beratungsschritt', { exact: true }).selectOption(value); }
 async function refresh() { const response = main.waitForResponse(value => new URL(value.url()).pathname === endpoint && value.request().method() === 'GET'); await panel().getByRole('button', { name: 'Stand aktualisieren', exact: true }).click(); assert.equal((await response).status(), 200); await expect(panel().getByText('Der aktuelle Stand wird geprüft.', { exact: true })).toHaveCount(0); }
+let pendingSave;
+let captureInstalled = false;
 async function save(target, operation) {
-  const captured = main.waitForResponse(value => new URL(value.url()).pathname === endpoint && value.request().method() === 'POST' && value.request().postDataJSON().operation === operation)
-    .then(async response => {
-      try { return { response, body: await response.json() }; }
-      catch (error) { throw new Error(scrub('ADVISORY_SAVE_RESPONSE ' + operation + ': ' + (error.stack || error.message))); }
+  if (!captureInstalled) {
+    await main.exposeBinding('__qaAdvisorySave', ({ frame }, observed, result) => {
+      if (frame === main.mainFrame() && pendingSave?.operation === observed) pendingSave.result = result;
     });
-  const [{ response: result, body }] = await Promise.all([captured, target.locator('button[type=submit]').click()]);
+    captureInstalled = true;
+  }
+  pendingSave = { operation };
+  try {
+    await main.evaluate(({ endpoint, operation }) => {
+      const original = window.fetch;
+      window.fetch = async function observe(input, init) {
+        const url = new URL(input instanceof Request ? input.url : input, location.href);
+        const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
+        if (url.origin !== location.origin || url.pathname !== endpoint || method !== 'POST')
+          return original.call(this, input, init);
+        const payload = init?.body ?? (input instanceof Request ? await input.clone().text() : '');
+        if (JSON.parse(payload).operation !== operation) return original.call(this, input, init);
+        window.fetch = original;
+        const response = await original.call(this, input, init);
+        const body = await response.clone().json();
+        await window.__qaAdvisorySave(operation, { status: response.status, body });
+        return response;
+      };
+    }, { endpoint, operation });
+    await target.locator('button[type=submit]').click();
+    await expect.poll(() => Boolean(pendingSave.result), { message: 'Capture advisory save ' + operation }).toBe(true);
+  } catch (error) {
+    pendingSave = undefined;
+    throw error;
+  }
+  const { status, body } = pendingSave.result;
+  pendingSave = undefined;
   const code = typeof body.code === 'string' && /^[A-Z0-9_]{1,100}$/.test(body.code) ? body.code : 'NO_PUBLIC_ERROR_CODE';
-  assert.equal(result.status(), 200, operation + ' must persist through the real authenticated application (' + code + ')');
+  assert.equal(status, 200, operation + ' must persist through the real authenticated application (' + code + ')');
   assert.equal(body.persisted, true);
   await expect(target.locator('button[type=submit]')).toBeEnabled();
   return body;

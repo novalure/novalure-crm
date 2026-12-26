@@ -26,7 +26,14 @@ export async function GET(request: Request, context: RouteContext) {
   const provider = getProvider(providerParam);
   const url = new URL(request.url);
   let bookingMode = false;
-  try { bookingMode = Boolean(provider && parseOAuthState(url.searchParams.get("state"),provider)?.returnTo === "/booking"); }
+  try {
+    const parsed=provider?parseOAuthState(url.searchParams.get("state"),provider):null;
+    // Pilot reconnect states require their own authenticated, atomic host. They
+    // must never fall through to the ordinary booking connection writer.
+    if(parsed?.reconnectBinding)return Response.json({error:"calendar_reconnect_unavailable"},
+      {status:404,headers:{"cache-control":"private, no-store"}});
+    bookingMode=parsed?.returnTo === "/booking";
+  }
   catch { /* Invalid state cannot select the booking callback. */ }
   const auth = await requirePermissionAndProductCapability(request, bookingMode ? "crm:write" : "calendar:sync", "calendar:manage");
   if (!auth.ok) return auth.response;

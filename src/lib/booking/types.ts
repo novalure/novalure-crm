@@ -35,6 +35,8 @@ export type BookingRecord = {
   revision: number; requestHash: string;
   recipientEmail?: string | null; recipientName?: string; communicationLanguage?: "de" | "en";
   messageVersion?: number; messageSnapshot?: Record<string, unknown>;
+  /** Persisted deny-only pilot policy; missing on databases before its staged migration. */
+  secretariatMessagePolicy?: "ordinary" | "outlook_only" | null;
 };
 export class BookingError extends Error {
   constructor(public code: string, public status = 400) { super(code); this.name = "BookingError"; }

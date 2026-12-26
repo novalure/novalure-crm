@@ -1,25 +1,42 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
-import { BookingProviderError, createBookingProviderWithAccess, googleBookingEventId } from "../src/lib/booking/providers";
+import { BookingProviderError, createBookingProvider, createBookingProviderWithAccess, googleBookingEventId } from "../src/lib/booking/providers";
 import type { ProviderWrite } from "../src/lib/booking/types";
 
 const scope = { workspaceId: "10000000-0000-4000-8000-000000000001", actorId: "20000000-0000-4000-8000-000000000001" };
 type Access = Parameters<typeof createBookingProviderWithAccess>[1];
 function access(provider: "google" | "microsoft"): Access {
   const calendar = { id: "test-calendar", name: "Approved test calendar", canWrite: true, canRead: true, protectedReadOnly: false, teamsSupported: provider === "microsoft", meetSupported: provider === "google" };
-  return { connectionId: "30000000-0000-4000-8000-000000000001", userId: scope.actorId, provider, accessToken: "synthetic-provider-token", calendarId: calendar.id, conflictCalendarIds: [], calendar, calendars: [calendar], accountId: "approved-test-account", accountLabel: "hello@novalure.eu", revision: 1 };
+  return { connectionId: "30000000-0000-4000-8000-000000000001", userId: scope.actorId, provider, accessToken: "synthetic-provider-token", calendarId: calendar.id, conflictCalendarIds: [], calendar, calendars: [calendar], accountId: "60000000-0000-4000-8000-000000000001", accountLabel: "hello@novalure.eu", revision: 1 };
 }
 const write: ProviderWrite = { bookingId: "40000000-0000-4000-8000-000000000001", operationId: "50000000-0000-4000-8000-000000000001", title: "Synthetic appointment", startsAt: "2026-10-26T10:00:00.000Z", endsAt: "2026-10-26T10:30:00.000Z", timeZone: "Europe/Vienna", kind: "meet", location: "" };
 function googleEvent(input: Partial<Record<string, unknown>> = {}) {
   return { id: googleBookingEventId(scope, write.operationId), etag: '"etag-1"', start: { dateTime: write.startsAt }, end: { dateTime: write.endsAt }, extendedProperties: { private: { novalureBooking: `${scope.workspaceId}:${write.bookingId}`, novalureOperation: write.operationId } }, ...input };
 }
 function response(data: unknown, status = 200) { return new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } }); }
-async function transport(run: (url: URL, init: RequestInit) => Response | Promise<Response>, callback: () => Promise<void>, binding = access("google")) {
+
+test("the actual pilot factory fails before any credential load or provider request",async()=>{
+  const original=globalThis.fetch;let calls=0;
+  globalThis.fetch=async()=>{calls++;throw new Error("unexpected provider call");};
+  try{
+    await assert.rejects(createBookingProvider(scope,"microsoft",{requireSecretariatInvitation:true}),
+      error=>error instanceof BookingProviderError&&error.outcome==="rejected"&&error.code==="secretariat_refresh_guard_unavailable");
+    assert.equal(calls,0);
+  }finally{globalThis.fetch=original;}
+});
+async function transport(run: (url: URL, init: RequestInit) => Response | Promise<Response>, callback: () => Promise<void>, binding = access("google"), accountProbe?: (init: RequestInit) => Response | Promise<Response>) {
   const originalFetch = globalThis.fetch;
+  const accountId=binding.accountId;
   const originals = Object.fromEntries(["BOOKING_ENGINE_ENABLED", "BOOKING_TEST_BINDINGS_JSON", "VERCEL_ENV", "NODE_ENV"].map(key => [key, process.env[key]]));
   Object.assign(process.env, { NODE_ENV: "test", BOOKING_ENGINE_ENABLED: "1", BOOKING_TEST_BINDINGS_JSON: JSON.stringify([{ workspaceId: scope.workspaceId, userId: scope.actorId, provider: binding.provider, accountId: binding.accountId, calendarId: binding.calendarId }]) });
   delete process.env.VERCEL_ENV;
-  globalThis.fetch = async (url, init) => run(new URL(String(url)), init || {});
+  globalThis.fetch = async (url, init) => {
+    const target=new URL(String(url)),request=init||{};
+    if(target.origin==="https://graph.microsoft.com"&&target.pathname==="/v1.0/me")
+      return accountProbe ? accountProbe(request) : response({id:accountId,mail:["SYNTHETIC",["EXAMPLE","INVALID"].join(".")].join("@").toLowerCase()});
+    return run(target,request);
+  };
   try { await callback(); }
   finally {
     globalThis.fetch = originalFetch;
@@ -97,6 +114,184 @@ test("Microsoft invitation is sent under current server authority and leaves the
     }});
     await provider.create({...write,kind:"teams",invitation});await provider.update({...write,kind:"teams",invitation,eventId:"ms-event",etag:'W/"v1"'});
     assert.equal(writes,2);
+  },microsoft);}finally{if(original===undefined)delete process.env.BOOKING_MESSAGES_ENABLED;else process.env.BOOKING_MESSAGES_ENABLED=original;}
+});
+
+test("the reserved pilot provider denies unguarded writes and uses the invitation callback for create", async () => {
+  const microsoft=access("microsoft"), invitation={email:["SYNTHETIC",["EXAMPLE","INVALID"].join(".")].join("@").toLowerCase(),name:""};
+  const original=process.env.BOOKING_MESSAGES_ENABLED; process.env.BOOKING_MESSAGES_ENABLED="1";
+  let writes=0, guardCalls=0;
+  try { await transport((_url,init)=>{
+    assert.equal(init.method,"POST"); writes++; assert.equal(guardCalls,writes);
+    const body=JSON.parse(String(init.body));
+    return response({...body,id:"synthetic-event","@odata.etag":'W/"v1"'});
+  },async()=>{
+    const provider=createBookingProviderWithAccess(scope,microsoft,{requireSecretariatInvitation:true,withInvitationWrite:async(effect,send)=>{
+      guardCalls++;assert.equal(effect.bookingId,write.bookingId);assert.equal(effect.operationId,write.operationId);
+      assert.equal(effect.email,invitation.email);assert.ok(effect.graphFacts);assert.ok(Object.isFrozen(effect.graphFacts));return send();
+    }});
+    await assert.rejects(provider.create({...write,kind:"teams"}),/secretariat_invitation_required/);
+    const change={...write,kind:"teams" as const,invitation,eventId:"synthetic-event",etag:'W/"v1"'};
+    await assert.rejects(provider.update(change),/secretariat_invitation_required/);
+    await assert.rejects(provider.delete(change),/secretariat_invitation_required/);
+    await assert.rejects(provider.lookup({bookingId:write.bookingId,operationId:write.operationId}),/secretariat_reconciliation_unavailable/);
+    await assert.rejects(provider.lookup({bookingId:write.bookingId,operationId:write.operationId,eventId:"synthetic-event"}),/secretariat_reconciliation_unavailable/);
+    assert.equal(writes,0); assert.equal(guardCalls,0);
+    await provider.create({...write,kind:"teams",invitation}); assert.equal(writes,1);
+    const denied=createBookingProviderWithAccess(scope,microsoft,{requireSecretariatInvitation:true,withInvitationWrite:async()=>{throw new BookingProviderError("denied","rejected");}});
+    await assert.rejects(denied.create({...write,kind:"teams",invitation}),/denied/); assert.equal(writes,1);
+  },microsoft); } finally { if(original===undefined)delete process.env.BOOKING_MESSAGES_ENABLED; else process.env.BOOKING_MESSAGES_ENABLED=original; }
+});
+
+test("pilot create keeps the same invitation and operation while authorization awaits", async () => {
+  const microsoft=access("microsoft"), email=["SYNTHETIC",["EXAMPLE","INVALID"].join(".")].join("@").toLowerCase();
+  const selected={calendarId:microsoft.calendarId,connectionId:microsoft.connectionId,revision:microsoft.revision,accountId:microsoft.accountId};
+  const original=process.env.BOOKING_MESSAGES_ENABLED; process.env.BOOKING_MESSAGES_ENABLED="1";
+  let ready!:()=>void, release!:()=>void, facts:import("../src/lib/booking/secretariat-graph-facts").SecretariatGraphFacts|undefined;
+  const entered=new Promise<void>(resolve=>{ready=resolve;}), waiting=new Promise<void>(resolve=>{release=resolve;});
+  try { await transport((_url,init)=>{
+    const body=JSON.parse(String(init.body));
+    assert.equal(body.attendees[0].emailAddress.address,email);
+    assert.equal(body.singleValueExtendedProperties[1].value,write.operationId);
+    assert.ok(facts);assert.equal(facts.subject,body.subject);assert.equal(facts.start,`${body.start.dateTime}Z`);
+    assert.equal(facts.end,`${body.end.dateTime}Z`);assert.equal(facts.location,body.location.displayName);
+    assert.equal(facts.recipientHash,createHash("sha256").update(email).digest("hex"));assert.equal(facts.calendarId,selected.calendarId);
+    assert.equal(facts.connectionId,selected.connectionId);assert.equal(facts.connectionRevision,selected.revision);assert.equal(facts.accountId,selected.accountId);
+    assert.equal(facts.bookingMarker,body.singleValueExtendedProperties[0].value);assert.equal(facts.transactionId,body.transactionId);
+    assert.equal(JSON.stringify(facts).includes(email),false);
+    return response({...body,id:"synthetic-event","@odata.etag":'W/"v1"'});
+  },async()=>{
+    const input={...write,kind:"teams" as const,invitation:{email,name:""}};
+    const provider=createBookingProviderWithAccess(scope,microsoft,{requireSecretariatInvitation:true,
+      beforeWrite:async()=>{ready();await waiting;},
+      withInvitationWrite:async(effect,send)=>{assert.equal(effect.email,email);assert.equal(effect.operationId,write.operationId);facts=effect.graphFacts;return send();}});
+    const pending=provider.create(input); await entered;
+    input.invitation.email=["CHANGED",["EXAMPLE","INVALID"].join(".")].join("@"); input.operationId=scope.actorId;input.title="Changed";input.startsAt="2026-10-27T10:00:00.000Z";
+    microsoft.connectionId="changed";microsoft.revision=2;microsoft.accountId="changed";microsoft.calendarId="changed";
+    release(); await pending;
+  },microsoft); } finally { if(original===undefined)delete process.env.BOOKING_MESSAGES_ENABLED; else process.env.BOOKING_MESSAGES_ENABLED=original; }
+});
+
+test("pilot checks the actual snapshotted token against the provider account within the guarded callback", async () => {
+  const microsoft=access("microsoft"), token=microsoft.accessToken, id=microsoft.accountId;
+  const email=["SYNTHETIC",["EXAMPLE","INVALID"].join(".")].join("@").toLowerCase();
+  const original=process.env.BOOKING_MESSAGES_ENABLED;process.env.BOOKING_MESSAGES_ENABLED="1";
+  let within=false,writes=0,probes=0,release!:()=>void,entered!:()=>void;
+  const waiting=new Promise<void>(resolve=>{release=resolve;}),started=new Promise<void>(resolve=>{entered=resolve;});
+  try {await transport((_url,init)=>{
+    assert.equal(within,true);assert.equal(new Headers(init.headers).get("authorization"),`Bearer ${token}`);writes++;
+    return response({...JSON.parse(String(init.body)),id:"synthetic-event"});
+  },async()=>{
+    const provider=createBookingProviderWithAccess(scope,microsoft,{requireSecretariatInvitation:true,
+      withInvitationWrite:async(_effect,send)=>{within=true;try{return await send();}finally{within=false;}}});
+    const pending=provider.create({...write,kind:"teams",invitation:{email,name:""}});
+    await started;microsoft.accessToken="changed-after-factory";microsoft.accountId="70000000-0000-4000-8000-000000000001";release();
+    await pending;assert.equal(probes,1);assert.equal(writes,1);
+  },microsoft,async init=>{
+    assert.equal(within,true);assert.equal(new Headers(init.headers).get("authorization"),`Bearer ${token}`);probes++;entered();await waiting;
+    return response({id,mail:email});
+  });}finally{if(original===undefined)delete process.env.BOOKING_MESSAGES_ENABLED;else process.env.BOOKING_MESSAGES_ENABLED=original;}
+});
+
+test("pilot expiry during the account lookup blocks the invitation transport",async()=>{
+  const microsoft=access("microsoft"),email="synthetic@example.invalid";
+  const original=process.env.BOOKING_MESSAGES_ENABLED;process.env.BOOKING_MESSAGES_ENABLED="1";
+  let valid=true,writes=0,checks=0;
+  try {await transport(()=>{writes++;return response({});},async()=>{
+    const provider=createBookingProviderWithAccess(scope,microsoft,{requireSecretariatInvitation:true,
+      withInvitationWrite:async(_effect,send)=>send(async()=>{
+        checks++;
+        if(!valid)throw new BookingProviderError("expired_authority","rejected");
+      })});
+    await assert.rejects(provider.create({...write,kind:"teams",invitation:{email,name:""}}),/expired_authority/);
+    assert.deepEqual([checks,writes],[1,0]);
+  },microsoft,async()=>{valid=false;return response({id:microsoft.accountId,mail:email});});}
+  finally{if(original===undefined)delete process.env.BOOKING_MESSAGES_ENABLED;else process.env.BOOKING_MESSAGES_ENABLED=original;}
+});
+
+test("pilot never writes on account mismatch, invalid identity or failed profile read", async () => {
+  const email=["SYNTHETIC",["EXAMPLE","INVALID"].join(".")].join("@").toLowerCase();
+  const original=process.env.BOOKING_MESSAGES_ENABLED;process.env.BOOKING_MESSAGES_ENABLED="1";
+  try {for(const probe of [
+    ()=>response({id:"70000000-0000-4000-8000-000000000001",mail:email}),
+    ()=>response({id:"invalid",mail:email}),
+    ()=>response({id:"60000000-0000-4000-8000-000000000001"}),
+    ()=>response({},401),
+    ()=>{throw new Error("synthetic network failure");},
+  ]){
+    const microsoft=access("microsoft");let writes=0;
+    await transport(()=>{writes++;return response({});},async()=>{
+      const provider=createBookingProviderWithAccess(scope,microsoft,{requireSecretariatInvitation:true,withInvitationWrite:async(_effect,send)=>send()});
+      await assert.rejects(provider.create({...write,kind:"teams",invitation:{email,name:""}}),/secretariat_account_unverified/);
+      assert.equal(writes,0);
+    },microsoft,probe);
+  }}finally{if(original===undefined)delete process.env.BOOKING_MESSAGES_ENABLED;else process.env.BOOKING_MESSAGES_ENABLED=original;}
+});
+
+test("pilot callback cannot return a fabricated result while its account read is pending", async () => {
+  const microsoft=access("microsoft"),email=["SYNTHETIC",["EXAMPLE","INVALID"].join(".")].join("@").toLowerCase();
+  const original=process.env.BOOKING_MESSAGES_ENABLED;process.env.BOOKING_MESSAGES_ENABLED="1";
+  let release!:()=>void, writes=0, pending:Promise<Response>|undefined;
+  const waiting=new Promise<void>(resolve=>{release=resolve;});
+  try {await transport(()=>{writes++;return response({});},async()=>{
+    const provider=createBookingProviderWithAccess(scope,microsoft,{requireSecretariatInvitation:true,
+      withInvitationWrite:async(_effect,send)=>{pending=send();return response({id:"fabricated"});}});
+    await assert.rejects(provider.create({...write,kind:"teams",invitation:{email,name:""}}),/secretariat_write_not_sent/);
+    release();await assert.rejects(pending!,/secretariat_write_window_closed/);assert.equal(writes,0);
+  },microsoft,async()=>{await waiting;return response({id:microsoft.accountId,mail:email});});}
+  finally{release();if(original===undefined)delete process.env.BOOKING_MESSAGES_ENABLED;else process.env.BOOKING_MESSAGES_ENABLED=original;}
+});
+
+test("pilot callback failure after transport starts is an unknown outcome", async () => {
+  const microsoft=access("microsoft"),email=["SYNTHETIC",["EXAMPLE","INVALID"].join(".")].join("@").toLowerCase();
+  const original=process.env.BOOKING_MESSAGES_ENABLED;process.env.BOOKING_MESSAGES_ENABLED="1";
+  let started!:()=>void,release!:()=>void,pending:Promise<Response>|undefined;
+  const entered=new Promise<void>(resolve=>{started=resolve;}),waiting=new Promise<void>(resolve=>{release=resolve;});
+  try {await transport(async()=>{started();await waiting;return response({id:"synthetic-event"});},async()=>{
+    const provider=createBookingProviderWithAccess(scope,microsoft,{requireSecretariatInvitation:true,
+      withInvitationWrite:async(_effect,send)=>{pending=send();await entered;throw new BookingProviderError("synthetic_denial","rejected");}});
+    await assert.rejects(provider.create({...write,kind:"teams",invitation:{email,name:""}}),
+      error=>error instanceof BookingProviderError&&error.outcome==="unknown"&&error.code==="secretariat_write_unconfirmed");
+    release();await pending;
+  },microsoft);}finally{release();if(original===undefined)delete process.env.BOOKING_MESSAGES_ENABLED;else process.env.BOOKING_MESSAGES_ENABLED=original;}
+});
+
+test("pilot factory snapshots its required guard and callback against later mutation",async()=>{
+  const microsoft=access("microsoft"),email=["SYNTHETIC",["EXAMPLE","INVALID"].join(".")].join("@").toLowerCase();
+  const original=process.env.BOOKING_MESSAGES_ENABLED;process.env.BOOKING_MESSAGES_ENABLED="1";
+  let ready!:()=>void,release!:()=>void,guardCalls=0,replacedCalls=0,writes=0;
+  const entered=new Promise<void>(resolve=>{ready=resolve;}),waiting=new Promise<void>(resolve=>{release=resolve;});
+  try {await transport((_url,init)=>{writes++;const body=JSON.parse(String(init.body));return response({...body,id:"synthetic-event"});},async()=>{
+    const options={requireSecretariatInvitation:true,beforeWrite:async()=>{ready();await waiting;},
+      withInvitationWrite:async(_effect:unknown,send:()=>Promise<Response>)=>{guardCalls++;return send();}};
+    const provider=createBookingProviderWithAccess(scope,microsoft,options);
+    options.requireSecretariatInvitation=false;
+    await assert.rejects(provider.create({...write,kind:"teams"}),/secretariat_invitation_required/);
+    let reads=0;
+    const getterOptions={get requireSecretariatInvitation(){return ++reads===1;},withInvitationWrite:options.withInvitationWrite};
+    const getterProvider=createBookingProviderWithAccess(scope,microsoft,getterOptions);
+    await assert.rejects(getterProvider.create({...write,kind:"teams"}),/secretariat_invitation_required/);
+    const pending=provider.create({...write,kind:"teams",invitation:{email,name:""}});await entered;
+    options.withInvitationWrite=async(_effect,send)=>{replacedCalls++;return send();};
+    release();await pending;
+    assert.equal(guardCalls,1);assert.equal(replacedCalls,0);assert.equal(writes,1);
+  },microsoft);}finally{if(original===undefined)delete process.env.BOOKING_MESSAGES_ENABLED;else process.env.BOOKING_MESSAGES_ENABLED=original;}
+});
+
+test("pilot transport callback is one-shot and expires with the guarded window",async()=>{
+  const microsoft=access("microsoft"),email=["SYNTHETIC",["EXAMPLE","INVALID"].join(".")].join("@").toLowerCase();
+  const original=process.env.BOOKING_MESSAGES_ENABLED;process.env.BOOKING_MESSAGES_ENABLED="1";
+  let saved:(()=>Promise<Response>)|undefined,writes=0;
+  try {await transport((_url,init)=>{writes++;const body=JSON.parse(String(init.body));return response({...body,id:"synthetic-event"});},async()=>{
+    const provider=createBookingProviderWithAccess(scope,microsoft,{requireSecretariatInvitation:true,withInvitationWrite:async(_effect,send)=>{
+      saved=send;const first=send();assert.throws(()=>send(),/secretariat_write_window_closed/);return first;
+    }});
+    await provider.create({...write,kind:"teams",invitation:{email,name:""}});
+    assert.ok(saved);assert.throws(()=>saved!(),/secretariat_write_window_closed/);assert.equal(writes,1);
+    const unsent=createBookingProviderWithAccess(scope,microsoft,{requireSecretariatInvitation:true,
+      withInvitationWrite:async()=>response({id:"fabricated-test-result"})});
+    await assert.rejects(unsent.create({...write,kind:"teams",invitation:{email,name:""}}),/secretariat_write_not_sent/);
+    assert.equal(writes,1);
   },microsoft);}finally{if(original===undefined)delete process.env.BOOKING_MESSAGES_ENABLED;else process.env.BOOKING_MESSAGES_ENABLED=original;}
 });
 

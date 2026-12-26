@@ -17,6 +17,8 @@ export type OAuthStatePayload = {
   returnTo: string;
   userId: string;
   workspaceId: string;
+  /** Optional correlation only; authentication and one-time DB consumption are separate. */
+  reconnectBinding?: { purpose:"secretariat-booking-reconnect-v1";sessionHash:string };
 };
 
 export const oauthStateTtlSeconds = 10 * 60;
@@ -98,7 +100,11 @@ export function createSignedOAuthState(input: {
   returnTo: string;
   userId: string;
   workspaceId: string;
+  reconnectBinding?: { purpose:"secretariat-booking-reconnect-v1";sessionHash:string };
 }) {
+  if(input.reconnectBinding!==undefined&&
+    (input.provider!=="microsoft"||input.returnTo!=="/booking"||input.reconnectBinding.purpose!=="secretariat-booking-reconnect-v1"||
+      !/^[a-f0-9]{64}$/.test(input.reconnectBinding.sessionHash)))throw new Error("OAuth reconnect binding is invalid");
   const now = input.nowSeconds ?? Math.floor(Date.now() / 1000);
   const nonce = randomBytes(32).toString("base64url");
   const codeVerifier = randomBytes(48).toString("base64url");
@@ -111,6 +117,7 @@ export function createSignedOAuthState(input: {
       returnTo: input.returnTo,
       userId: input.userId,
       workspaceId: input.workspaceId,
+      ...(input.reconnectBinding?{reconnectBinding:input.reconnectBinding}:{}),
     } satisfies OAuthStatePayload),
   );
   const state = `${payload}.${signState(payload)}`;
@@ -155,6 +162,14 @@ export function parseSignedOAuthState(
       /[\\\u0000-\u001f\u007f]/.test(parsed.returnTo)
     ) {
       return null;
+    }
+
+    if(parsed.reconnectBinding!==undefined){
+      const binding=parsed.reconnectBinding;
+      if(!binding||typeof binding!=="object"||Array.isArray(binding)||
+        Object.keys(binding).sort().join(",")!=="purpose,sessionHash"||binding.purpose!=="secretariat-booking-reconnect-v1"||
+        typeof binding.sessionHash!=="string"||!/^[a-f0-9]{64}$/.test(binding.sessionHash)||
+        parsed.provider!=="microsoft"||parsed.returnTo!=="/booking")return null;
     }
 
     return parsed as OAuthStatePayload;

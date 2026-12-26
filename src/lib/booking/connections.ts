@@ -222,24 +222,43 @@ async function refreshToken(provider: BookingProvider, refreshToken: string) {
   if (!data.access_token) throw new BookingConnectionError("calendar_response_invalid",503);
   return data;
 }
+async function rotateLockedToken(tx:TenantTransaction,scope:TenantScope,provider:BookingProvider,row:ConnectionRow,refresh:string) {
+  const fresh = await refreshToken(provider,refresh);
+  const encrypted = encryptBookingTokens(scope,provider,{accessToken:fresh.access_token!,refreshToken:fresh.refresh_token ?? refresh});
+  const updated = await tx.queryOne<ConnectionRow>(`update booking_calendar_connections set encrypted_tokens=$4,
+    expires_at=$5,scopes=$6,error_code=null,updated_at=now()
+    where workspace_id=$1 and user_id=$2 and provider=$3 returning ${columns}`,
+  [scope.workspaceId,scope.actorId,provider,encrypted,new Date(Date.now()+Math.max(1,Math.min(86400,fresh.expires_in ?? 3600))*1000).toISOString(),
+    fresh.scope ? fresh.scope.split(/\s+/).filter(Boolean) : row.scopes]);
+  if (!updated) throw new BookingConnectionError("calendar_save_failed",503);
+  await audit(tx,scope,row.id,"booking.calendar.refreshed",provider); return {row:updated,accessToken:fresh.access_token!};
+}
+
 async function usableToken(scope: TenantScope, provider: BookingProvider) {
   const result = await withTenantTransaction(scope,async tx => {
     // Serialize rotation and disconnect so a stale refresh cannot reconnect a revoked row.
+    const configuredPilot=provider==="microsoft"?process.env.SECRETARIAT_BOOKING_CONNECTION_ID:undefined;
+    let guardedRevision:number|undefined;
+    if(configuredPilot){
+      // Read the identity without a row lock; the shared gate takes advisory locks first.
+      const current=await selectConnection(tx,scope,provider);
+      if(current?.id===configuredPilot){
+        const gate=await tx.queryOne<{blocked:boolean}>("select public.crm_secretariat_shared_refresh_blocked($1,$2,$3,$4) as blocked",
+          [scope.workspaceId,scope.actorId,current.id,current.revision]);
+        if(gate?.blocked!==false)throw new BookingConnectionError("calendar_refresh_reconciliation_required",503);
+        guardedRevision=Number(current.revision);
+      }
+    }
     const row = await selectConnection(tx,scope,provider,true);
     if (!row || row.status !== "connected" || !row.encryptedTokens) throw new BookingConnectionError("calendar_not_connected");
+    if(row.id===configuredPilot && guardedRevision!==Number(row.revision))throw new BookingConnectionError("calendar_binding_changed",409);
+    if(row.id===configuredPilot && (!row.expiresAt || !(new Date(row.expiresAt).getTime()>Date.now()+60_000)))
+      throw new BookingConnectionError("calendar_guarded_refresh_required",503);
     const tokens = decryptBookingTokens(scope,provider,row.encryptedTokens);
     if (row.expiresAt && new Date(row.expiresAt).getTime()>Date.now()+60_000) return {row,accessToken:tokens.accessToken};
     try {
       if (!tokens.refreshToken) throw new BookingConnectionError("calendar_reauth_required");
-      const fresh = await refreshToken(provider,tokens.refreshToken);
-      const encrypted = encryptBookingTokens(scope,provider,{accessToken:fresh.access_token!,refreshToken:fresh.refresh_token ?? tokens.refreshToken});
-      const updated = await tx.queryOne<ConnectionRow>(`update booking_calendar_connections set encrypted_tokens=$4,
-        expires_at=$5,scopes=$6,error_code=null,updated_at=now()
-        where workspace_id=$1 and user_id=$2 and provider=$3 returning ${columns}`,
-      [scope.workspaceId,scope.actorId,provider,encrypted,new Date(Date.now()+Math.max(1,Math.min(86400,fresh.expires_in ?? 3600))*1000).toISOString(),
-        fresh.scope ? fresh.scope.split(/\s+/).filter(Boolean) : row.scopes]);
-      if (!updated) throw new BookingConnectionError("calendar_save_failed",503);
-      await audit(tx,scope,row.id,"booking.calendar.refreshed",provider); return {row:updated,accessToken:fresh.access_token!};
+      return await rotateLockedToken(tx,scope,provider,row,tokens.refreshToken);
     } catch (error) {
       if (!(error instanceof BookingConnectionError) || error.code !== "calendar_reauth_required") throw error;
       await tx.execute(`update booking_calendar_connections set status='reauth_required',error_code='calendar_reauth_required',
@@ -306,6 +325,81 @@ export async function getBookingCalendarAccess(scope: TenantScope, provider: Boo
     await assertBookingActivation(scope,{provider,connectionId:current.id,accountId:current.accountId,calendarId:current.writeCalendarId});
   }
   const {connection,accessToken} = await refreshBookingCalendars(scope,provider);
+  return selectedBookingAccess(scope,provider,connection,accessToken);
+}
+
+/** Confirm may reuse a still-valid credential only for the signed reservation.
+ * A pending rotation or expired token must be handled by the protected refresh path. */
+type ConfirmedCalendarBinding={
+  sessionId:string;bookingId:string;recipientEmail:string;connectionId:string;calendarId:string;revision:number
+};
+
+export async function assertConfirmedCalendarOpen(tx:TenantTransaction,scope:TenantScope,binding:ConfirmedCalendarBinding) {
+  const recipientHash=createHash("sha256").update(binding.recipientEmail).digest("hex");
+  let gate: {allowed:boolean} | null;
+  try {
+    gate=await tx.queryOne<{allowed:boolean}>(
+      "select public.crm_secretariat_confirm_refresh_open($1,$2,$3,$4,$5,$6,$7) as allowed",
+      [binding.sessionId,binding.bookingId,recipientHash,scope.workspaceId,scope.actorId,binding.connectionId,binding.revision]);
+  } catch (error) {
+    const code=(error as {code?:unknown} | null)?.code;
+    if(code==="42883"||code==="42501")throw new BookingConnectionError("calendar_refresh_guard_unavailable",503);
+    throw error;
+  }
+  if(gate?.allowed!==true)throw new BookingConnectionError("calendar_refresh_reconciliation_required",503);
+}
+
+export type SignedBookingRefresh = Parameters<typeof import("./secretariat-executor-transaction").startSecretariatRefresh>[0];
+
+export async function getConfirmedBookingAccess(scope:TenantScope,binding:ConfirmedCalendarBinding,authorization?:SignedBookingRefresh) {
+  const snapshot={...binding};
+  const provider="microsoft";
+  if(process.env.VERCEL_ENV==="production" || bookingRuntimeMode()==="production")assertBookingOAuthConfiguration(provider);
+  const existing=await withTenantTransaction(scope,async tx=>{
+    await assertConfirmedCalendarOpen(tx,scope,snapshot);
+    const row=await selectConnection(tx,scope,provider,true);
+    if(!row || row.status!=="connected" || row.id!==snapshot.connectionId || Number(row.revision)!==snapshot.revision ||
+      row.writeCalendarId!==snapshot.calendarId || !row.encryptedTokens)
+      throw new BookingConnectionError("calendar_binding_changed",409);
+    if(process.env.VERCEL_ENV==="production" || bookingRuntimeMode()==="production")
+      await assertBookingActivation(scope,{provider,connectionId:row.id,accountId:row.accountId,calendarId:snapshot.calendarId},{tx});
+    if(!row.expiresAt || !(new Date(row.expiresAt).getTime()>Date.now()+60_000))
+      return null;
+    return {connection:metadata(row),accessToken:decryptBookingTokens(scope,provider,row.encryptedTokens).accessToken};
+  });
+  if(existing)return selectedBookingAccess(scope,provider,existing.connection,existing.accessToken);
+  if(!authorization || process.env.SECRETARIAT_BOOKING_CONNECTION_ID!==snapshot.connectionId)
+    throw new BookingConnectionError("calendar_guarded_refresh_required",503);
+  const {snapshotSecretariatRefreshStart}=await import("./secretariat-refresh-start-contract");
+  const start=snapshotSecretariatRefreshStart(authorization.start);
+  if(start.body.connectionId!==snapshot.connectionId || start.body.connectionRevision!==snapshot.revision)
+    throw new BookingConnectionError("calendar_binding_changed",409);
+  const {startSecretariatRefresh}=await import("./secretariat-executor-transaction");
+  const committed=await startSecretariatRefresh({...authorization,start});
+  // Only a new, acknowledged start reaches this transaction. Never resume a pending
+  // attempt after restart, even if its lease has elapsed.
+  const credentials=await withTenantTransaction(scope,async tx=>{
+    const recipientHash=createHash("sha256").update(snapshot.recipientEmail).digest("hex");
+    const args=[snapshot.sessionId,snapshot.bookingId,recipientHash,scope.workspaceId,scope.actorId,
+      snapshot.connectionId,snapshot.revision,committed.attemptId];
+    const locked=await tx.queryOne<{allowed:boolean}>("select public.crm_secretariat_refresh_rotation($1,$2,$3,$4,$5,$6,$7,$8,false) as allowed",args);
+    if(locked?.allowed!==true)throw new BookingConnectionError("calendar_refresh_reconciliation_required",503);
+    const row=await selectConnection(tx,scope,provider,true);
+    if(!row || row.status!=="connected" || row.id!==snapshot.connectionId || Number(row.revision)!==snapshot.revision ||
+        row.writeCalendarId!==snapshot.calendarId || !row.encryptedTokens)throw new BookingConnectionError("calendar_binding_changed",409);
+    if(process.env.VERCEL_ENV==="production" || bookingRuntimeMode()==="production")
+      await assertBookingActivation(scope,{provider,connectionId:row.id,accountId:row.accountId,calendarId:snapshot.calendarId},{tx});
+    const refresh=decryptBookingTokens(scope,provider,row.encryptedTokens).refreshToken;
+    if(!refresh)throw new BookingConnectionError("calendar_reauth_required");
+    const rotated=await rotateLockedToken(tx,scope,provider,row,refresh);
+    const saved=await tx.queryOne<{allowed:boolean}>("select public.crm_secretariat_refresh_rotation($1,$2,$3,$4,$5,$6,$7,$8,true) as allowed",args);
+    if(saved?.allowed!==true)throw new BookingConnectionError("calendar_refresh_reconciliation_required",503);
+    return {connection:metadata(rotated.row),accessToken:rotated.accessToken};
+  });
+  return selectedBookingAccess(scope,provider,credentials.connection,credentials.accessToken);
+}
+
+async function selectedBookingAccess(scope:TenantScope,provider:BookingProvider,connection:BookingConnection,accessToken:string) {
   const calendar = connection.calendars.find(c => c.id === connection.writeCalendarId);
   if (!calendar?.canWrite || calendar.protectedReadOnly || isProtectedBookingCalendar(calendar.name)) throw new BookingConnectionError("calendar_write_unavailable");
   if (connection.conflictCalendarIds.some(id => !connection.calendars.some(c => c.id === id && c.canRead)))
@@ -333,7 +427,7 @@ export async function createBookingOAuthState(scope: TenantScope, provider: Book
     (state_hash,nonce_hash,provider,workspace_id,user_id,return_to,code_verifier_encrypted,expires_at)
     values($1,$2,$3,$4,$5,'/booking',$6,to_timestamp($7))`,[hashOAuthState(signed.state),hashOAuthState(signed.nonce),provider,
       scope.workspaceId,scope.actorId,encryptOAuthStateSecret(signed.codeVerifier),signed.expiresAt]));
-  return {state:signed.state,codeChallenge:signed.codeChallenge};
+  return {state:signed.state,codeChallenge:signed.codeChallenge,oidcNonce:signed.nonce};
 }
 export async function consumeBookingOAuthState(scope: TenantScope, provider: BookingProvider, value: string | null) {
   const parsed = parseSignedOAuthState(value,provider);
@@ -342,5 +436,5 @@ export async function consumeBookingOAuthState(scope: TenantScope, provider: Boo
     set consumed_at=now() where state_hash=$1 and nonce_hash=$2 and provider=$3 and workspace_id=$4 and user_id=$5
     and return_to='/booking' and consumed_at is null and expires_at>now() returning code_verifier_encrypted as encrypted`,
   [hashOAuthState(value),hashOAuthState(parsed.nonce),provider,scope.workspaceId,scope.actorId]));
-  return row ? {codeVerifier:decryptOAuthStateSecret(row.encrypted),returnTo:"/booking",userId:scope.actorId,workspaceId:scope.workspaceId} : null;
+  return row ? {codeVerifier:decryptOAuthStateSecret(row.encrypted),returnTo:"/booking",userId:scope.actorId,workspaceId:scope.workspaceId,oidcNonce:parsed.nonce} : null;
 }

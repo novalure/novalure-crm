@@ -29,7 +29,7 @@ env:
 jobs:
   quality:
     name: Lockfile, lint, typecheck, tests and build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       CRM_QA_BROWSER_CHANNEL: chromium
       CRM_QA_PG_BIN: /usr/lib/postgresql/18/bin
