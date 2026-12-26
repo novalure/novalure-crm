@@ -231,11 +231,46 @@ export async function readMarketingReview(tx: TenantTransaction, workspace: stri
       and r.report->'pages'->0->>'url'='https://www.novalure.eu/en'
       and jsonb_array_length(r.report->'pages')=1 and r.generated_at <= statement_timestamp()`,
     [workspace,project,site]);
+  // A scheduled observation carries no authority to open, complete or reassign a task.
+  const scheduled = await tx.queryOne<{
+    reportId:string; observedAt:Date; scheduledAsOf:Date; expected:number;
+    planned:number; inProgress:number; verified:number; dismissed:number;
+    title:boolean; heading:boolean; description:boolean;
+  }>(`select r.id as "reportId",r.generated_at as "observedAt",statement_timestamp() as "scheduledAsOf",
+      jsonb_array_length(r.report->'actions') as expected,
+      r.report->'findings' @> '[{"code":"TITLE_AUDIENCE"}]' as title,
+      r.report->'findings' @> '[{"code":"H1_SERVICE"}]' as heading,
+      r.report->'findings' @> '[{"code":"DESCRIPTION_HANDOVER"}]' as description,a.*
+    from crm_seo_reports r join crm_seo_sites s
+      on (s.workspace_id,s.project_id,s.id)=(r.workspace_id,r.project_id,r.site_id)
+    cross join lateral (
+      select count(*) filter(where status='planned')::int as planned,
+        count(*) filter(where status='in_progress')::int as "inProgress",
+        count(*) filter(where status='verified')::int as verified,
+        count(*) filter(where status='dismissed')::int as dismissed
+      from crm_seo_actions where workspace_id=r.workspace_id and project_id=r.project_id and report_id=r.id
+    ) a
+    where r.workspace_id=$1::uuid and r.project_id=$2::uuid and r.site_id=$3::uuid
+      and r.schedule_day is not null and r.review_task_id is null
+      and s.site_url='https://www.novalure.eu' and crm_project_access(r.workspace_id,r.project_id,false)
+      and r.data_classification='NOVALURE_INTERNAL' and r.data_purpose='crm_sales'
+      and s.data_classification='NOVALURE_INTERNAL' and s.data_purpose='crm_sales'
+      and not exists(select 1 from public.workspace_module_settings where workspace_id=r.workspace_id and module_key in ('analytics','tasks') and not enabled)
+      and r.report->'pages'->0->>'url'='https://www.novalure.eu/en'
+      and jsonb_array_length(r.report->'pages')=1 and r.generated_at<=statement_timestamp()
+    order by r.schedule_day desc limit 1`,[workspace,project,site]);
+  const daily = scheduled && (() => {
+    const { expected, scheduledAsOf, ...fields } = scheduled;
+    if (expected !== 3 || !fields.title || !fields.heading || !fields.description ||
+        fields.planned + fields.inProgress + fields.verified + fields.dismissed !== expected) denied();
+    return { ...fields, observedAt:timestamp(fields.observedAt),asOf:timestamp(scheduledAsOf) };
+  })();
+  if (!row && daily) return { ...daily, projectId:project,siteId:site, taskId:null,ownerId:null,dueAt:null,status:null };
   if (!row) denied();
   const { expected, ...fields } = row;
   if (expected < 1 || row.planned + row.inProgress + row.verified + row.dismissed !== expected ||
       !["open","done"].includes(row.status)) denied();
-  return { ...fields, projectId: project, siteId: site, asOf: timestamp(row.asOf), observedAt: timestamp(row.observedAt),
+  return { ...fields, projectId: project, siteId: site, ...(daily ? {daily} : {}), asOf: daily?.asOf ?? timestamp(row.asOf), observedAt: timestamp(row.observedAt),
     dueAt: row.dueAt ? timestamp(row.dueAt) : null };
 }
 
@@ -265,6 +300,13 @@ export async function handleWorkspaceTaskAccess(request: Request, options: Optio
     const env = options.machineAuth?.env ?? process.env;
     const now = () => Math.floor((options.machineAuth?.now ?? new Date()).valueOf() / 1000);
     const nonce = verifyDelegation(delegation, grant, requestHash, now(), env, domain);
+    // Bind both sides of COMMIT to the earliest verified authority deadline, including UTC day rollover.
+    const txOptions: Options = daily ? { ...options, requireExplicitCommit:true, commitDeadline:() => {
+      const signed = JSON.parse(Buffer.from(delegation.payload,"base64url").toString("utf8")) as { expiresAt:number };
+      const deadline = Math.min(signed.expiresAt*1000, claims.expiresAt*1000, new Date((grant as DailyGrant).expires_at).valueOf(),
+        ("day" in command.patch ? Date.parse(String(command.patch.day)+"T00:00:00Z")+86400000 : NaN), options.commitDeadline ? Date.parse(options.commitDeadline()) : Infinity);
+      return new Date(deadline).toISOString();
+    } } : options;
     const session: AppSession = { authenticated: true, source: "database", userId: grant.actor_user_id,
       workspaceId: grant.workspace_id, workspaceName: "Registered internal operations", name: "Registered CRM service actor",
       email: "delegated-agent@service.invalid", role: "agent", productRole: "novalure_operator", permissions: getRolePermissions("agent"),
@@ -313,8 +355,8 @@ export async function handleWorkspaceTaskAccess(request: Request, options: Optio
         } };
         await beginAccess(tx);
         const effect = command.operation === "ImportSeoDay" ? await importScheduledSeoDay(fresh,scope,command.patch.report,
-          { correlationId:command.correlationId, idempotencyKey:command.idempotencyKey },authority,options) : null;
-        const data = await readScheduledSeoDay(fresh,scope,authority,options);
+          { correlationId:command.correlationId, idempotencyKey:command.idempotencyKey },authority,txOptions) : null;
+        const data = await readScheduledSeoDay(fresh,scope,authority,txOptions);
         if (effect && (!data || data.reportId !== (command.patch as { report: {reportId:string} }).report.reportId)) denied();
         const auditReference = effect?.auditReference ?? randomUUID();
         await recordAccess(tx,auditReference);
@@ -376,7 +418,7 @@ export async function handleWorkspaceTaskAccess(request: Request, options: Optio
         await recordAccess(commandTx, effect.auditReference);
         return { data: effect.data, auditReference: effect.auditReference, replayed: effect.replayed };
       }, options);
-    }, options);
+    }, txOptions);
 
     return Response.json({ contractVersion: daily ? dailySeoContract : workspaceTaskAccessContract, operation: command.operation,
       correlationId: command.correlationId, grantId: grant.id, workspaceId: grant.workspace_id, ...result }, { headers });

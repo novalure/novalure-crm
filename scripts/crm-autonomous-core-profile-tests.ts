@@ -401,7 +401,7 @@ test('Core Task V2 installation preserves original owners, setup capability and 
         pages:[{url,status:200,title:"SYNTHETIC",description:null,canonical:null,headings:[],robots:[],htmlLang:"en",bytes:100,structuredDataTypes:[],structuredDataValid:null,internalLinks:[]}],
         findings:[{id:"f1",code:"TITLE_AUDIENCE",severity:"high",url,evidence:"SYNTHETIC",recommendation:"Review"}],
         searchData:{source:"none",period:null,rows:[]},actions:[{id:"a1",findingId:"f1",url,priority:"P1",title:"Review",status:"planned"}]};
-      const id=(await save({action:"importReport",siteId,report,assignReview:true})).data.id;
+
       // The scheduler has a distinct grant, key, domain and nonce journal. Never delegate a Teams key.
       const dailySigner = generateKeyPairSync("ed25519"), dailyId = randomUUID();
       const dailyKey = dailySigner.publicKey.export({format:"der",type:"spki"}).toString("base64url");
@@ -458,9 +458,16 @@ test('Core Task V2 installation preserves original owners, setup capability and 
       env.EVELYN_MARKETING_REVIEW_READ=bind(randomUUID(),60);
       assert.equal((await invoke(requestBody("ReadMarketingReview"))).status,403);
       env.EVELYN_MARKETING_REVIEW_READ=bind(siteId,60);
+      const onlyDaily=await invoke(requestBody("ReadMarketingReview"));
+      assert.equal(onlyDaily.status,200);
+      assert.equal(onlyDaily.result.data.taskId,null);
+      assert.equal(onlyDaily.result.data.planned,3);
+      const id=(await save({action:"importReport",siteId,report,assignReview:true})).data.id;
       const result=await invoke(requestBody("ReadMarketingReview"));
       assert.equal(result.status,200,JSON.stringify(result.result));
       assert.equal(result.result.data.reportId,id);
+      assert.equal(result.result.data.daily.planned,3);
+      assert.notEqual(result.result.data.daily.reportId,id);
       assert.equal(result.result.data.planned,1);
       assert.equal(JSON.stringify(result.result).includes("SYNTHETIC"),false);
     });
