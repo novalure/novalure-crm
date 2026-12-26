@@ -317,6 +317,7 @@ export async function handleWorkspaceTaskAccess(request: Request, options: Optio
     async function revalidate(tx: TenantTransaction) {
       const current = await tx.queryOne<Grant>(grantQuery, [principal.id, grant.id]);
       if (!current || current.id !== grant.id || current.workspace_id !== grant.workspace_id ||
+        (daily && timestamp((current as DailyGrant).expires_at) !== timestamp((grant as DailyGrant).expires_at)) ||
         current.actor_user_id !== grant.actor_user_id || current.delegation_public_key !== grant.delegation_public_key ||
         claims.expiresAt <= now()) denied();
       verifyDelegation(delegation, current, requestHash, now(), env, domain);

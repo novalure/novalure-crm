@@ -29,7 +29,7 @@ create table public.crm_marketing_seo_access_grants (
   project_id uuid not null,
   site_id uuid not null,
   authority_reference text not null check(length(btrim(authority_reference)) between 1 and 200),
-  delegation_public_key text not null check(delegation_public_key ~ '^[A-Za-z0-9_-]{59}$'),
+  delegation_public_key text not null check(delegation_public_key collate "C" ~ '^MCowBQYDK2VwAyEA[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$'),
   created_at timestamptz not null default clock_timestamp(),
   not_before timestamptz not null default clock_timestamp(),
   expires_at timestamptz not null check(isfinite(expires_at) and expires_at>not_before),
@@ -103,7 +103,7 @@ create trigger crm_marketing_seo_event_immutable before update or delete or trun
 create function public.crm_lock_marketing_seo_access_grant(p_workload uuid,p_grant uuid)
 returns table(id uuid,workspace_id uuid,actor_user_id uuid,delegation_public_key text,project_id uuid,site_id uuid,expires_at timestamptz)
 language sql volatile security definer set search_path=pg_catalog,public as $scope$
-  select g.id,g.workspace_id,g.actor_user_id,g.delegation_public_key,g.project_id,g.site_id,g.expires_at
+  select g.id,g.workspace_id,g.actor_user_id,g.delegation_public_key,g.project_id,g.site_id,least(g.expires_at,workload.expires_at)
   from public.crm_marketing_seo_access_grants g
   join public.crm_autonomous_workloads workload on workload.id=g.workload_id
     and workload.workspace_id=g.workspace_id and workload.actor_user_id=g.actor_user_id
@@ -113,7 +113,9 @@ language sql volatile security definer set search_path=pg_catalog,public as $sco
     and workload.identity_id='EVELYN_CRM_AUTONOMOUS_INTERNAL_IDENTITY' and workload.environment='production'
     and workload.revoked_at is null and not (workload.disabled or workload.kill_switch_active)
     and workload.not_before<=clock_timestamp() and (workload.expires_at is null or workload.expires_at>clock_timestamp())
-    and not exists (select 1 from public.crm_workspace_task_access_grants other where other.delegation_public_key=g.delegation_public_key)
+    and not exists (select 1 from public.crm_workspace_task_access_grants other where
+      decode(translate(other.delegation_public_key,'-_','+/')||'=','base64') =
+      decode(translate(g.delegation_public_key,'-_','+/')||'=','base64'))
     and g.revoked_at is null and not g.disabled
     and g.not_before<=clock_timestamp() and (g.expires_at is null or g.expires_at>clock_timestamp())
     and actor.status='active' and actor.role='agent' and actor.product_role='novalure_operator'

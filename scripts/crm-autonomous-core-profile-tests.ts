@@ -405,7 +405,7 @@ test('Core Task V2 installation preserves original owners, setup capability and 
       // The scheduler has a distinct grant, key, domain and nonce journal. Never delegate a Teams key.
       const dailySigner = generateKeyPairSync("ed25519"), dailyId = randomUUID();
       const dailyKey = dailySigner.publicKey.export({format:"der",type:"spki"}).toString("base64url");
-      const dailyStage = async (revoke: boolean) => {
+      const dailyStage = async (revoke: boolean, key = dailyKey) => {
         const c = await owner!.connect();
         try {
           await c.query(`begin;grant ${meta} to neondb_owner with admin false,inherit false,set true;set local role ${meta}`);
@@ -413,11 +413,26 @@ test('Core Task V2 installation preserves original owners, setup capability and 
           else await c.query(`insert into public.crm_marketing_seo_access_grants
             (id,workload_id,workspace_id,actor_user_id,project_id,site_id,authority_reference,delegation_public_key,disabled,expires_at)
             values($1,$2,$3,$4,$5,$6,'SYNTHETIC SEO',$7,false,clock_timestamp()+interval '5 minutes')`,
-            [dailyId,workload,workspaceId,actor,project,siteId,dailyKey]);
+            [dailyId,workload,workspaceId,actor,project,siteId,key]);
           await c.query(`reset role;revoke ${meta} from neondb_owner granted by current_user;commit`);
         } catch(e) { await c.query("rollback"); throw e; } finally { c.release(); }
       };
+      const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+      const alias = dailyKey.slice(0,-1)+alphabet.charAt(alphabet.indexOf(dailyKey.slice(-1))+1);
+      assert.deepEqual(Buffer.from(alias,"base64url"),Buffer.from(dailyKey,"base64url"));
+      await assert.rejects(dailyStage(false,alias),{code:"23514"});
       await dailyStage(false);
+      const probe = await owner!.connect();
+      try {
+        await probe.query(`begin;grant ${meta} to neondb_owner with admin false,inherit false,set true;set local role ${meta}`);
+        const expiry = (await probe.query("update public.crm_autonomous_workloads set expires_at=clock_timestamp()+interval '30 seconds' where id=$1 returning expires_at",[workload])).rows[0].expires_at;
+        const locked = () => probe.query("select expires_at from public.crm_lock_marketing_seo_access_grant($1,$2)",[workload,dailyId]);
+        assert.deepEqual((await locked()).rows,[{expires_at:expiry}]);
+        await probe.query(`insert into public.crm_workspace_task_access_grants
+          (id,workload_id,workspace_id,actor_user_id,authority_reference,delegation_public_key,revoked_at)
+          values($1,$2,$3,$4,'SYNTHETIC alias',$5,clock_timestamp())`,[randomUUID(),workload,workspaceId,actor,alias]);
+        assert.equal((await locked()).rowCount,0);
+      } finally { await probe.query("rollback"); probe.release(); }
       const target = {projectId:project,siteId,day:report.generatedAt.slice(0,10)};
       const scheduled = {...report,reportId:"seo-"+"b".repeat(64),pages:[{...report.pages[0],htmlLang:"en-GB"}],
         findings:["TITLE_AUDIENCE","H1_SERVICE","DESCRIPTION_HANDOVER"].map((code,i)=>({...report.findings[0],code,id:"f"+i})),
