@@ -1,5 +1,6 @@
 import "server-only";
 import { createPublicKey, randomUUID, verify } from "node:crypto";
+import { readScheduledSeoDay, importScheduledSeoDay, type SeoImportAuthority } from "./db/marketing-seo-repository";
 import type { AppSession } from "./auth/session";
 import { getRolePermissions } from "./auth/permissions";
 import { getProductRoleCapabilities, hasProductCapability } from "./product-model";
@@ -48,6 +49,26 @@ function exactObject(input: unknown, keys: readonly string[]): Record<string, un
   return object;
 }
 
+export const dailySeoContract = "crm-marketing-seo-v1";
+const dailyGrantSql = "select * from public.crm_lock_marketing_seo_access_grant($1::uuid,$2::uuid)";
+type DailyGrant = Grant & { project_id: string; site_id: string; expires_at: Date };
+function parseDailyCommand(input: unknown) {
+  const cmd = exactObject(input, fields);
+  if (cmd.contractVersion !== dailySeoContract || !uuidV4.test(String(cmd.idempotencyKey)) ||
+    cmd.expectedVersion !== null || (cmd.operation !== "ReadSeoDay" && cmd.operation !== "ImportSeoDay"))
+    denied("INVALID_REQUEST",400);
+  const correlationId = assertCrmUuid(cmd.correlationId);
+  const idempotencyKey = assertCrmUuid(cmd.idempotencyKey);
+  const keys = ["projectId","siteId","day"];
+  const patch = exactObject(cmd.patch, cmd.operation === "ReadSeoDay" ? keys : [...keys,"report"]);
+  if (typeof patch.day !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(patch.day)) denied("INVALID_REQUEST",400);
+  const common = { contractVersion: dailySeoContract,correlationId,idempotencyKey,expectedVersion:null };
+  const target = { projectId:assertCrmUuid(patch.projectId),siteId:assertCrmUuid(patch.siteId),day:patch.day };
+  return cmd.operation === "ReadSeoDay"
+    ? { ...common,operation:"ReadSeoDay" as const,patch:target }
+    : { ...common,operation:"ImportSeoDay" as const,patch:{...target,report:patch.report} };
+}
+
 function parseCommand(value: unknown): Command {
   const request = exactObject(value, fields);
   if (request.contractVersion !== workspaceTaskAccessContract || !uuidV4.test(String(request.idempotencyKey))) denied("INVALID_REQUEST", 400);
@@ -74,14 +95,14 @@ function readDelegation(value: string | null) {
 }
 
 function verifyDelegation(delegation: ReturnType<typeof readDelegation>, grant: Grant, requestHash: string, seconds: number,
-  env: NodeJS.ProcessEnv): string {
+  env: NodeJS.ProcessEnv, domain = workspaceTaskReceiverDomain): string {
   let payload: Record<string, unknown>;
   try {
     payload = exactObject(JSON.parse(Buffer.from(delegation.payload, "base64url").toString("utf8")),
       ["issuedAt", "expiresAt", "nonce", "requestHash", ...autonomousReceiverProofFields]);
     const key = createPublicKey({ key: Buffer.from(grant.delegation_public_key, "base64url"), format: "der", type: "spki" });
     if (key.asymmetricKeyType !== "ed25519" || !verify(null,
-      Buffer.from(`${workspaceTaskReceiverDomain}.${grant.id}.${delegation.payload}`), key, Buffer.from(delegation.signature, "base64url")))
+      Buffer.from(`${domain}.${grant.id}.${delegation.payload}`), key, Buffer.from(delegation.signature, "base64url")))
       denied("DELEGATION_INVALID", 401);
   } catch {
     denied("DELEGATION_INVALID", 401);
@@ -219,7 +240,7 @@ export async function readMarketingReview(tx: TenantTransaction, workspace: stri
 }
 
 /** Production-only receiver for the separate workspace task grant. */
-export async function handleWorkspaceTaskAccess(request: Request, options: Options = {}): Promise<Response> {
+export async function handleWorkspaceTaskAccess(request: Request, options: Options = {}, daily = false): Promise<Response> {
   const headers = { "Cache-Control": "private, no-store" };
   try {
     const url = new URL(request.url);
@@ -228,7 +249,10 @@ export async function handleWorkspaceTaskAccess(request: Request, options: Optio
     const token = getCrmMachineBearer(request.headers);
     if (!token) denied("ACCESS_DENIED", 401);
     const claims = await verifyCrmMachineToken(token, options.machineAuth);
-    const command = parseCommand(await readKnowledgeJson(request, fields, 2048));
+    const command = daily ? parseDailyCommand(await readKnowledgeJson(request, fields, 131072))
+      : parseCommand(await readKnowledgeJson(request, fields, 2048));
+    const domain = daily ? dailySeoContract + "-receiver.POST." + autonomousAccessPath : workspaceTaskReceiverDomain;
+    const grantQuery = daily ? dailyGrantSql : grantSql;
     const requestHash = crmPayloadDigest(command);
     const delegation = readDelegation(request.headers.get("x-evelyn-delegation"));
     const principal = (await queryAuthenticationRows<{ id: string; workspace_id: string; identity_id: string }>(
@@ -236,11 +260,11 @@ export async function handleWorkspaceTaskAccess(request: Request, options: Optio
         claims.issuer, claims.audience, claims.projectId, claims.ownerId, claims.subject, claims.workspaceId, claims.environment,
       ], options))[0];
     if (!principal || principal.identity_id !== internalIdentity || principal.workspace_id !== claims.workspaceId) denied();
-    const grant = (await queryAuthenticationRows<Grant>(grantSql, [principal.id, delegation.grantId], options))[0];
+    const grant = (await queryAuthenticationRows<Grant>(grantQuery, [principal.id, delegation.grantId], options))[0];
     if (!grant || grant.id !== delegation.grantId || grant.workspace_id !== claims.workspaceId) denied();
     const env = options.machineAuth?.env ?? process.env;
     const now = () => Math.floor((options.machineAuth?.now ?? new Date()).valueOf() / 1000);
-    const nonce = verifyDelegation(delegation, grant, requestHash, now(), env);
+    const nonce = verifyDelegation(delegation, grant, requestHash, now(), env, domain);
     const session: AppSession = { authenticated: true, source: "database", userId: grant.actor_user_id,
       workspaceId: grant.workspace_id, workspaceName: "Registered internal operations", name: "Registered CRM service actor",
       email: "delegated-agent@service.invalid", role: "agent", productRole: "novalure_operator", permissions: getRolePermissions("agent"),
@@ -249,23 +273,23 @@ export async function handleWorkspaceTaskAccess(request: Request, options: Optio
         environment: claims.environment, jtiHash: claims.jtiHash } };
 
     async function revalidate(tx: TenantTransaction) {
-      const current = await tx.queryOne<Grant>(grantSql, [principal.id, grant.id]);
+      const current = await tx.queryOne<Grant>(grantQuery, [principal.id, grant.id]);
       if (!current || current.id !== grant.id || current.workspace_id !== grant.workspace_id ||
         current.actor_user_id !== grant.actor_user_id || current.delegation_public_key !== grant.delegation_public_key ||
         claims.expiresAt <= now()) denied();
-      verifyDelegation(delegation, current, requestHash, now(), env);
+      verifyDelegation(delegation, current, requestHash, now(), env, domain);
     }
 
     async function beginAccess(tx: TenantTransaction) {
       await revalidate(tx);
       await tx.query("select pg_advisory_xact_lock(hashtextextended($1,0))", [`crm-workspace-task:${grant.id}:${nonce}`]);
-      if (await tx.queryOne("select nonce from public.crm_workspace_task_access_events where grant_id=$1 and nonce=$2", [grant.id, nonce]))
+      if (await tx.queryOne(daily ? "select nonce from public.crm_marketing_seo_access_events where grant_id=$1 and nonce=$2" : "select nonce from public.crm_workspace_task_access_events where grant_id=$1 and nonce=$2", [grant.id, nonce]))
         denied("NONCE_REPLAY", 409);
     }
 
     async function recordAccess(tx: TenantTransaction, auditReference: string) {
       await revalidate(tx);
-      await tx.execute(`insert into public.crm_workspace_task_access_events
+      await tx.execute(`insert into public.${daily ? "crm_marketing_seo_access_events" : "crm_workspace_task_access_events"}
         (grant_id,workspace_id,actor_user_id,nonce,operation,correlation_id,request_hash,oidc_jti_hash,audit_reference)
         values($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
       [grant.id, grant.workspace_id, grant.actor_user_id, nonce, command.operation, command.correlationId,
@@ -275,6 +299,27 @@ export async function handleWorkspaceTaskAccess(request: Request, options: Optio
     const result = await withCrmRead(session, async (tx, fresh) => {
       if (fresh.role !== "agent" || fresh.productRole !== "novalure_operator" || !hasProductCapability(fresh.productRole, "novalure:internal"))
         denied();
+      if (command.operation === "ReadSeoDay" || command.operation === "ImportSeoDay") {
+        const scope = { tenantId: fresh.workspaceId, projectId: command.patch.projectId,
+          siteId: command.patch.siteId, day: command.patch.day };
+        const authority: SeoImportAuthority = { revalidate: async (target, user) => {
+          const pin = await target.queryOne<DailyGrant>(dailyGrantSql, [principal.id, grant.id]);
+          if (!pin || pin.id !== grant.id || pin.workspace_id !== user.workspaceId || pin.actor_user_id !== user.userId ||
+            pin.delegation_public_key !== grant.delegation_public_key || pin.project_id !== scope.projectId ||
+            pin.site_id !== scope.siteId || claims.expiresAt <= now()) denied();
+          verifyDelegation(delegation,pin,requestHash,now(),env,domain);
+          return { operation:"importReport", grantId:pin.id, actorId:pin.actor_user_id, workspaceId:pin.workspace_id,
+            projectId:pin.project_id, siteId:pin.site_id, expiresAt:timestamp(pin.expires_at),assignReview:false };
+        } };
+        await beginAccess(tx);
+        const effect = command.operation === "ImportSeoDay" ? await importScheduledSeoDay(fresh,scope,command.patch.report,
+          { correlationId:command.correlationId, idempotencyKey:command.idempotencyKey },authority,options) : null;
+        const data = await readScheduledSeoDay(fresh,scope,authority,options);
+        if (effect && (!data || data.reportId !== (command.patch as { report: {reportId:string} }).report.reportId)) denied();
+        const auditReference = effect?.auditReference ?? randomUUID();
+        await recordAccess(tx,auditReference);
+        return { data,auditReference,replayed:effect?.replayed ?? false };
+      }
       if (command.operation === "ReadMarketingReview") {
         await beginAccess(tx);
         const binding = env.EVELYN_MARKETING_REVIEW_READ;
@@ -333,11 +378,11 @@ export async function handleWorkspaceTaskAccess(request: Request, options: Optio
       }, options);
     }, options);
 
-    return Response.json({ contractVersion: workspaceTaskAccessContract, operation: command.operation,
+    return Response.json({ contractVersion: daily ? dailySeoContract : workspaceTaskAccessContract, operation: command.operation,
       correlationId: command.correlationId, grantId: grant.id, workspaceId: grant.workspace_id, ...result }, { headers });
   } catch (error) {
     const known = error instanceof CrmCommandError || error instanceof CrmMachineAuthError;
-    return Response.json({ contractVersion: workspaceTaskAccessContract,
+    return Response.json({ contractVersion: daily ? dailySeoContract : workspaceTaskAccessContract,
       code: error instanceof KnowledgeCenterError ? "INVALID_REQUEST" : known ? error.code : "ACCESS_UNAVAILABLE" }, {
       status: error instanceof KnowledgeCenterError ? 400 : known ? error.status : 503, headers,
     });

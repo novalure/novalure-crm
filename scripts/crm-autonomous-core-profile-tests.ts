@@ -10,7 +10,7 @@ import {registerAutonomousCrmAccess,type AutonomousCrmRegistration} from '../src
 import {handleAutonomousCrmModules,autonomousModuleDelegationDomain,autonomousModuleReconciliationDomain} from '../src/lib/crm-autonomous-modules';
 import {handleAutonomousCrmNonexecution,autonomousNonexecutionDomain} from '../src/lib/crm-autonomous-nonexecution';
 import {crmPayloadDigest} from '../src/lib/crm-command';
-import { handleWorkspaceTaskAccess, workspaceTaskAccessContract, workspaceTaskReceiverDomain } from "../src/lib/crm-workspace-task-access";
+import { dailySeoContract, handleWorkspaceTaskAccess, workspaceTaskAccessContract, workspaceTaskReceiverDomain } from "../src/lib/crm-workspace-task-access";
 import { studioEnquiryProject } from "../src/lib/studio-enquiry-contract";
 import {CRM_MACHINE_WORKSPACE_ID,CRM_MACHINE_ISSUER,CRM_MACHINE_AUDIENCE,CRM_MACHINE_OWNER_ID,CRM_MACHINE_PROJECT_ID,CRM_MACHINE_SUBJECT,type CrmMachineAuthOptions} from '../src/lib/crm-machine-auth';
 import {withTenantTransaction,type TenantPool} from '../src/lib/db/tenant-client';
@@ -146,6 +146,7 @@ test('Core Task V2 installation preserves original owners, setup capability and 
           and conname='crm_workspace_task_access_events_operation_check'`)).rows[0];
       assert.deepEqual(listCheck, { definition: "CHECK ((operation = ANY (ARRAY['CountOpenTasks'::text, 'ReadTaskStatus'::text, 'UpdateTaskStatus'::text, 'ListOpenTasks'::text])))", convalidated: true });
       await stage.query(await sql('evelyn_marketing_review_read'));
+      await stage.query(await sql('evelyn_marketing_seo_access'));
       await stage.query(`insert into public.crm_workspace_task_access_grants
         (id,workload_id,workspace_id,actor_user_id,authority_reference,delegation_public_key)
         values($1,$2,$3,$4,'SYNTHETIC workspace task authorization',$5)`,
@@ -401,6 +402,56 @@ test('Core Task V2 installation preserves original owners, setup capability and 
         findings:[{id:"f1",code:"TITLE_AUDIENCE",severity:"high",url,evidence:"SYNTHETIC",recommendation:"Review"}],
         searchData:{source:"none",period:null,rows:[]},actions:[{id:"a1",findingId:"f1",url,priority:"P1",title:"Review",status:"planned"}]};
       const id=(await save({action:"importReport",siteId,report,assignReview:true})).data.id;
+      // The scheduler has a distinct grant, key, domain and nonce journal. Never delegate a Teams key.
+      const dailySigner = generateKeyPairSync("ed25519"), dailyId = randomUUID();
+      const dailyKey = dailySigner.publicKey.export({format:"der",type:"spki"}).toString("base64url");
+      const dailyStage = async (revoke: boolean) => {
+        const c = await owner!.connect();
+        try {
+          await c.query(`begin;grant ${meta} to neondb_owner with admin false,inherit false,set true;set local role ${meta}`);
+          if (revoke) await c.query("update public.crm_marketing_seo_access_grants set revoked_at=clock_timestamp() where id=$1",[dailyId]);
+          else await c.query(`insert into public.crm_marketing_seo_access_grants
+            (id,workload_id,workspace_id,actor_user_id,project_id,site_id,authority_reference,delegation_public_key,disabled,expires_at)
+            values($1,$2,$3,$4,$5,$6,'SYNTHETIC SEO',$7,false,clock_timestamp()+interval '5 minutes')`,
+            [dailyId,workload,workspaceId,actor,project,siteId,dailyKey]);
+          await c.query(`reset role;revoke ${meta} from neondb_owner granted by current_user;commit`);
+        } catch(e) { await c.query("rollback"); throw e; } finally { c.release(); }
+      };
+      await dailyStage(false);
+      const target = {projectId:project,siteId,day:report.generatedAt.slice(0,10)};
+      const scheduled = {...report,reportId:"seo-"+"b".repeat(64),pages:[{...report.pages[0],htmlLang:"en-GB"}],
+        findings:["TITLE_AUDIENCE","H1_SERVICE","DESCRIPTION_HANDOVER"].map((code,i)=>({...report.findings[0],code,id:"f"+i})),
+        actions:[0,1,2].map(i=>({...report.actions[0],id:"a"+i,findingId:"f"+i}))};
+      const readCmd = {...body("ReadSeoDay",target),contractVersion:dailySeoContract};
+      const writeCmd = {...body("ImportSeoDay",{...target,report:scheduled}),contractVersion:dailySeoContract};
+      const dailyProof = (cmd:typeof readCmd, key = dailySigner.privateKey) => {
+        const now = Math.floor(Date.now()/1000);
+        const payload = Buffer.from(JSON.stringify({issuedAt:now,expiresAt:now+60,nonce:randomUUID(),
+          requestHash:crmPayloadDigest(cmd),...pins})).toString("base64url");
+        return `v1.${dailyId}.${payload}.${sign(null,Buffer.from(`${dailySeoContract}-receiver.POST./api/integrations/evelyn/access.${dailyId}.${payload}`),key).toString("base64url")}`;
+      };
+      const runDaily = async (cmd: typeof readCmd, proof = dailyProof(cmd)) => {
+        const response = await handleWorkspaceTaskAccess(new Request("https://crm.invalid/api/integrations/evelyn/access", {
+          method:"POST", headers:{authorization:`Bearer ${bearer}`,"content-type":"application/json","x-evelyn-delegation":proof},
+          body:JSON.stringify(cmd)}),{pool:db.pool as unknown as TenantPool,machineAuth:{...auth(),env}},true);
+        return { status:response.status, result:await response.json() };
+      };
+      assert.equal((await runDaily(readCmd,dailyProof(readCmd,signer.privateKey))).status,401);
+      assert.equal((await runDaily({...readCmd,patch:{...target,siteId:randomUUID()}})).status,403);
+      assert.equal((await runDaily({...writeCmd,patch:{...writeCmd.patch,assignReview:true}})).status,400);
+      const empty = await runDaily(readCmd);
+      assert.equal(empty.status,200,JSON.stringify(empty.result));
+      assert.equal(empty.result.data,null);
+      const originalProof=dailyProof(writeCmd);
+      const stored=await runDaily(writeCmd,originalProof);
+      assert.equal(stored.status,200,JSON.stringify(stored.result));
+      assert.equal(stored.result.data.taskId,null);
+      assert.equal((await runDaily(writeCmd,originalProof)).status,409);
+      assert.equal((await runDaily(writeCmd)).result.replayed,true);
+      assert.equal((await runDaily(readCmd)).result.data.reportId,scheduled.reportId);
+      await dailyStage(true);
+      assert.equal((await runDaily(readCmd)).status,403);
+      assert.equal((await runDaily(writeCmd)).status,403);
       const bind = (site:string, ttl:number) => [grantId,workspaceId,actor,project,site,Math.floor(Date.now()/1000)+ttl].join(":");
       env.EVELYN_MARKETING_REVIEW_READ=bind(siteId,-1);
       assert.equal((await invoke(requestBody("ReadMarketingReview"))).status,403);
