@@ -185,3 +185,9 @@ ReadMarketingReview is a separate aggregate projection in the existing signed wo
 After reviewing migration 189 and confirming the existing task-list contract, apply migrations/staged/evelyn_marketing_review_read.sql only within the assigned metadata-owner transaction. The new operation adds an audit event type and grants no privileges. Remove the scoped configuration on both sides to disable access. Preserve reports, tasks and audit history. No scheduled write is authorized by this read configuration.
 
 Local coverage includes the signed API with synthetic PostgreSQL data, a linked internal task for the approved English page, denied retargeting and expired access. Before enabling the two private views, read the same real task after a repeat import and compare project, report, owner, due date, action statuses and timestamps. Recheck after withdrawal. The deployed database and scheduler have not been changed.
+
+## Scheduled import boundary
+
+The local migration candidate now also requires schedule_day. Verify its absence or exact shape before installation. Never replay an earlier applied version. A unique UTC day per workspace, project and site allows only a single scheduled observation without a task. Personal observations keep a null day. readScheduledSeoDay and importScheduledSeoDay require a separately verified SeoImportAuthority. The receiver must validate the signed operation and current grant against the registered actor and hold a compatible grant lock through commit. The tests supply a synthetic grant only. Neither endpoint is exposed through the personal API or the workspace task grant.
+
+Use the existing CRM command audit and fresh transport authorization per request. On conflict read the committed daily row. The private task projection selects the latest linked review and excludes unassigned scheduled observations.

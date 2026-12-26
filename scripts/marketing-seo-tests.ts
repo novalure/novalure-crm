@@ -6,7 +6,7 @@ import { after, before, test } from "node:test";
 import type { AppSession } from "../src/lib/auth/session";
 import type { TenantPool } from "../src/lib/db/tenant-client";
 import { withCrmRead } from "../src/lib/crm-command";
-import { mutateSeoWorkspace, readSeoWorkspace } from "../src/lib/db/marketing-seo-repository";
+import { importScheduledSeoDay, readScheduledSeoDay, mutateSeoWorkspace, readSeoWorkspace } from "../src/lib/db/marketing-seo-repository";
 import { parseSeoReport, seoAuditPowerShellCommand, seoSearchSummary, seoSiteOrigin, type SeoReport } from "../src/lib/marketing-seo";
 import { startLocalSalesDb, applySalesSchema } from "./lib/local-sales-db.mjs";
 
@@ -196,6 +196,36 @@ test("internal owner projection is site-bound and reads the linked task without 
   await assert.rejects(read(randomUUID()));
   await db.admin.query("update tasks set status='done' where id=$1",[result.taskId]);
   assert.equal((await read(registered)).status,"done");
+  const actor = randomUUID(), grantId = randomUUID();
+  await db.admin.query("insert into workspace_users(id,workspace_id,name,email,role,product_role,status) values($1,$2,'SYNTHETIC SEO','seo-service@example.invalid','agent','novalure_operator','active')",[actor,internal]);
+  const machine: AppSession = { ...session(internal,actor,"agent","novalure_operator"), serviceIdentity: {
+    identityId: "EVELYN_CRM_AUTONOMOUS_INTERNAL_IDENTITY", role: "Evelyn.Service", consumer: "EVELYN", environment: "production", jtiHash: "a".repeat(64) } };
+  const day = { tenantId: internal, projectId: key, siteId: registered, day: raw.generatedAt.slice(0,10) };
+  let valid = true;
+  const authority = { revalidate: async () => ({ operation: "importReport" as const, assignReview: false as const,
+    grantId, actorId: actor, workspaceId: internal, projectId: key, siteId: registered,
+    expiresAt: new Date(Date.now()+(valid ? 60000 : -60000)).toISOString() }) };
+  const daily = structuredClone(raw);
+  daily.reportId = "seo-" + "c".repeat(64);
+  daily.pages[0].htmlLang = "en-GB";
+  daily.findings = ["TITLE_AUDIENCE","H1_SERVICE","DESCRIPTION_HANDOVER"].map((code,i)=>({...raw.findings[0],code,id:"finding-"+i}));
+  daily.actions = daily.findings.map((f,i)=>({...raw.actions[0],id:"action-"+i,findingId:f.id}));
+  const readDay = () => readScheduledSeoDay(machine,day,authority,options());
+  const command = meta();
+  const write = () => importScheduledSeoDay(machine,day,daily,command,authority,options());
+  await assert.rejects(readScheduledSeoDay(user,day,authority,options()));
+  await assert.rejects(readScheduledSeoDay(machine,{...day,siteId:randomUUID()},authority,options()));
+  assert.equal(await readDay(),null);
+  const once = await write();
+  assert.equal((await write()).data.id,once.data.id);
+  assert.equal((await readDay())?.reportId,daily.reportId);
+  assert.equal((await readDay())?.taskId,null);
+  assert.equal((await read(registered)).taskId, result.taskId);
+  await assert.rejects(importScheduledSeoDay(machine,day,{...daily,reportId:"seo-"+"d".repeat(64)},meta(),authority,options()),/committed observation/);
+  valid=false;
+  await assert.rejects(readDay());
+  await assert.rejects(write());
+
 });
 test("disabled analytics module fails closed for SEO reads and writes", async () => {
   await db.admin.query("update workspaces set setup_state=jsonb_build_object('enabledModules',jsonb_build_object('analytics',false)) where id=$1", [workspace]);

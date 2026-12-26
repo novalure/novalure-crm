@@ -13,7 +13,7 @@ async function access(tx: TenantTransaction, session: AppSession) {
   if (!isWorkspaceModuleEnabled(modules, "analytics") || !hasProductCapability(session.productRole, "analytics:read")) throw new CrmCommandError("MODULE_DISABLED", "SEO reporting is unavailable for this workspace or role.", 403);
   return session.role === "owner" && isWorkspaceModuleEnabled(modules, "tasks");
 }
-async function installed(tx: TenantTransaction) { return Boolean((await tx.queryOne<{ ready: boolean }>("select to_regclass('public.crm_seo_sites') is not null and to_regclass('public.crm_seo_reports') is not null and to_regclass('public.crm_seo_actions') is not null and (select count(*)=2 from pg_catalog.pg_attribute where attrelid=to_regclass('public.crm_seo_reports') and attname in ('review_key','review_task_id') and not attisdropped) as ready"))?.ready); }
+async function installed(tx: TenantTransaction) { return Boolean((await tx.queryOne<{ ready: boolean }>("select to_regclass('public.crm_seo_sites') is not null and to_regclass('public.crm_seo_reports') is not null and to_regclass('public.crm_seo_actions') is not null and (select count(*)=3 from pg_catalog.pg_attribute where attrelid=to_regclass('public.crm_seo_reports') and attname in ('review_key','review_task_id','schedule_day') and not attisdropped) as ready"))?.ready); }
 function invalid(message: string): never { throw new CrmCommandError("INVALID_SEO_IMPORT", message); }
 
 export async function readSeoWorkspace(session: AppSession, projectId: string | null, reportId?: string, options: TenantTransactionOptions = {}): Promise<SeoWorkspace> {
@@ -117,5 +117,89 @@ export async function mutateSeoWorkspace(session: AppSession, input: Record<stri
     if (!saved) throw new CrmCommandError("SEO_ACTION_CONFLICT", "Action changed or is unavailable; reload the current report.", 409);
     return { persisted: true, ...saved, operation: "updateAction" };
     }, options);
+  }, options);
+}
+
+// This receiver port must be supplied by the signed workload verifier, never by a personal route.
+// Authorization must lock the specific import grant in this transaction even on receipt replay.
+export type SeoImportAuthority = {
+  revalidate(tx: TenantTransaction, actor: AppSession): Promise<{
+    operation: "importReport"; grantId: string; workspaceId: string; actorId: string;
+    projectId: string; siteId: string; expiresAt: string; assignReview: false;
+  }>;
+};
+type SeoDay = Readonly<{ tenantId: string; projectId: string; siteId: string; day: string }>;
+async function checkSeoDay(tx: TenantTransaction, session: AppSession, scope: SeoDay, authority: SeoImportAuthority) {
+  const identity = session.serviceIdentity;
+  const fail = () => { throw new CrmCommandError("FORBIDDEN", "Scoped SEO import grant required.", 403); };
+  if (!identity || identity.identityId !== "EVELYN_CRM_AUTONOMOUS_INTERNAL_IDENTITY" || identity.environment !== "production"
+    || identity.consumer !== "EVELYN" || identity.role !== "Evelyn.Service" || session.workspaceId !== scope.tenantId
+    || session.productRole !== "novalure_operator" || !/^\d{4}-\d{2}-\d{2}$/.test(scope.day)) fail();
+  assertCrmUuid(scope.projectId); assertCrmUuid(scope.siteId);
+  const grant = await authority.revalidate(tx, session);
+  if (!grant || grant.operation !== "importReport" || grant.assignReview !== false || grant.workspaceId !== session.workspaceId
+    || grant.actorId !== session.userId || grant.projectId !== scope.projectId || grant.siteId !== scope.siteId
+    || !Number.isFinite(Date.parse(grant.expiresAt))) fail();
+  assertCrmUuid(grant.grantId);
+  await assertProjectGrant(tx, session, scope.projectId, true);
+  const site = await tx.queryOne<{ allowed: boolean }>(
+    `select true as allowed from crm_seo_sites s join workspaces w on w.id=s.workspace_id
+      where s.workspace_id=$1::uuid and s.project_id=$2::uuid and s.id=$3::uuid and s.site_url='https://www.novalure.eu'
+      and w.operating_model='novalure_internal' and s.data_classification='NOVALURE_INTERNAL'
+      and (clock_timestamp() at time zone 'UTC')::date=$4::date and clock_timestamp()<$5::timestamptz
+      and not exists(select 1 from workspace_module_settings where workspace_id=s.workspace_id and module_key='analytics' and not enabled)`,
+    [scope.tenantId, scope.projectId, scope.siteId, scope.day, grant.expiresAt]);
+  if (!site?.allowed) fail();
+  return grant.grantId;
+}
+
+export async function readScheduledSeoDay(session: AppSession, scope: SeoDay, authority: SeoImportAuthority, options: TenantTransactionOptions = {}) {
+  return withCrmRead(session, async (tx, fresh) => {
+    const grant = await checkSeoDay(tx, fresh, scope, authority);
+    const saved = await tx.queryOne<{ reportId: string; observedAt: Date }>(
+      `select external_report_id as "reportId", generated_at as "observedAt" from crm_seo_reports
+        where workspace_id=$1::uuid and project_id=$2::uuid and site_id=$3::uuid and schedule_day=$4::date
+        and review_task_id is null and data_classification='NOVALURE_INTERNAL' and generated_at<=clock_timestamp()`,
+      [scope.tenantId,scope.projectId,scope.siteId,scope.day]);
+    if (grant !== await checkSeoDay(tx, fresh, scope, authority)) invalid("SEO grant changed.");
+    return saved ? { tenantId: scope.tenantId, projectId: scope.projectId, siteId: scope.siteId, day: scope.day,
+      reportId: saved.reportId, observedAt: new Date(saved.observedAt).toISOString(), taskId: null } : null;
+  }, options);
+}
+
+export async function importScheduledSeoDay(session: AppSession, scope: SeoDay, raw: unknown, metadata: Metadata,
+  authority: SeoImportAuthority, options: TenantTransactionOptions = {}) {
+  const report = parseSeoReport(raw);
+  const page = "https://www.novalure.eu/en";
+  if (report.tenantId !== scope.tenantId || report.projectId !== scope.projectId || report.siteUrl !== "https://www.novalure.eu"
+    || report.generatedAt.slice(0,10) !== scope.day || Date.parse(report.generatedAt)>Date.now()
+    || !/^seo-[0-9a-f]{64}$/.test(report.reportId) || report.pages.length !== 1 || report.pages[0]?.url !== page
+    || report.pages[0]?.status !== 200 || report.pages[0]?.htmlLang !== "en-GB" || report.coverage.errors.length
+    || report.searchData.source !== "none" || report.searchData.rows.length || report.searchData.period !== null
+    || report.findings.map(f => f.code).join(",") !== "TITLE_AUDIENCE,H1_SERVICE,DESCRIPTION_HANDOVER"
+    || report.findings.some(f => f.url !== page) || report.actions.length !== 3
+    || report.actions.some(a => a.url !== page || a.status !== "planned")) invalid("Unexpected scheduled observation.");
+  const payload = { action: "importReport", siteId: scope.siteId, projectId: scope.projectId, day: scope.day, report, assignReview: false };
+  return withCrmRead(session, async (outer, fresh) => {
+    const grant = await checkSeoDay(outer, fresh, scope, authority);
+    const result = await executeCrmCommand(fresh, { ...metadata, operation: "crm.marketing.seo.importReport",
+      projectId: scope.projectId, capability: "workspace:operate", payload }, async (tx, context) => {
+      if (grant !== await checkSeoDay(tx, context.session, scope, authority)) invalid("SEO grant changed.");
+      const encoded = JSON.stringify(report);
+      const saved = await tx.queryOne<{ id: string }>(
+        `insert into crm_seo_reports(workspace_id,project_id,site_id,external_report_id,report,report_hash,generated_at,imported_by,audit_reference,schedule_day)
+         select $1::uuid,$2::uuid,$3::uuid,$4,$5::jsonb,$6,$7::timestamptz,$8::uuid,$9::uuid,$10::date where $7::timestamptz<=clock_timestamp()
+         on conflict do nothing returning id`,
+        [context.workspaceId,scope.projectId,scope.siteId,report.reportId,encoded,createHash("sha256").update(encoded).digest("hex"),
+          report.generatedAt,context.actorId,context.auditReference,scope.day]);
+      if (!saved) throw new CrmCommandError("SEO_REPORT_CONFLICT","Read the committed observation for this day.",409);
+      for (const action of report.actions) await tx.execute(
+        'insert into crm_seo_actions(workspace_id,project_id,report_id,action_id,updated_by,audit_reference) values($1::uuid,$2::uuid,$3::uuid,$4,$5::uuid,$6::uuid)',
+        [context.workspaceId,scope.projectId,saved.id,action.id,context.actorId,context.auditReference]);
+      if (grant !== await checkSeoDay(tx, context.session, scope, authority)) invalid("SEO grant changed.");
+      return { persisted: true, id: saved.id, operation: "importReport" };
+    }, options);
+    if (grant !== await checkSeoDay(outer, fresh, scope, authority)) invalid("SEO grant changed.");
+    return result;
   }, options);
 }

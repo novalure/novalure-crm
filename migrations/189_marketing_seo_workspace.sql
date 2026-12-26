@@ -10,7 +10,9 @@ create table crm_seo_sites (
 );
 create table crm_seo_reports (
  id uuid primary key default gen_random_uuid(),workspace_id uuid not null,project_id uuid not null,site_id uuid not null,
+ schedule_day date, unique(workspace_id,project_id,site_id,schedule_day),
  review_task_id uuid, review_key text check(review_key ~ '^[0-9a-f]{64}$'),
+ check (schedule_day is null or (review_task_id is null and schedule_day=(generated_at at time zone 'UTC')::date)),
  check ((review_key is null) = (review_task_id is null)),
  external_report_id text not null check(length(external_report_id) between 1 and 128),report jsonb not null check(jsonb_typeof(report)='object' and octet_length(report::text)<=2000000),
  report_hash text not null check(report_hash ~ '^[a-f0-9]{64}$'),generated_at timestamptz not null,

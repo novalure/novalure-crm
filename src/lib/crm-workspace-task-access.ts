@@ -187,7 +187,7 @@ export async function readMarketingReview(tx: TenantTransaction, workspace: stri
       select r.* from crm_seo_reports r join crm_seo_sites s
         on (s.workspace_id,s.project_id,s.id)=(r.workspace_id,r.project_id,r.site_id)
       where r.workspace_id=$1::uuid and r.project_id=$2::uuid and r.site_id=$3::uuid
-        and s.site_url='https://www.novalure.eu' and crm_project_access(r.workspace_id,r.project_id,false)
+        and r.review_task_id is not null and s.site_url='https://www.novalure.eu' and crm_project_access(r.workspace_id,r.project_id,false)
       order by r.generated_at desc,r.imported_at desc,r.id desc limit 1
     )
     select t.id as "taskId",r.id as "reportId",t.owner_user_id as "ownerId",t.status,t.due_at as "dueAt",
