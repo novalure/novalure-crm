@@ -1,6 +1,6 @@
 import "server-only";
 import { z } from "zod";
-import { allowedWindows, canDial, consentVersion, type CallbackRequest, type CallbackResult } from "./contract";
+import { allowedWindows, callbackRole, canDial, consentVersion, type CallbackRequest, type CallbackResult } from "./contract";
 
 const endpoint = "https://api.vapi.ai/call";
 const maxBytes = 1_048_576;
@@ -116,7 +116,7 @@ export async function startVapiCall(request: CallbackRequest): Promise<string> {
   const now = Date.now();
   const expiry = Date.parse(expiresAt);
   if (!z.uuidv4().safeParse(submissionId).success || !phone.safeParse(number).success || !canDial(number) ||
-      request.contactMethod !== "ai" || request.aiCallbackConsent !== true || request.role !== "developer" ||
+      request.contactMethod !== "ai" || request.aiCallbackConsent !== true || !callbackRole.safeParse(request.role).success ||
       request.consentVersion !== consentVersion || !allowedWindows(now).includes(request.callbackWindow) ||
       typeof language !== "string" || !Object.hasOwn(languages, language) ||
       !(Date.parse(request.scheduledAt) <= now && now < expiry)) {

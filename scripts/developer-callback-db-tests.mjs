@@ -55,7 +55,7 @@ test("Developer callback persistence on isolated PostgreSQL", {timeout:90000}, a
       assert.deepEqual(await enq({...original,requestedAt:new Date().toISOString()}),{replayed:true});
       await assert.rejects(enq({...original,phone:request(2).phone}),CallbackConflictError);
       await assert.rejects(enq(request(2,{aiCallbackConsent:false})),CallbackConflictError);
-      await assert.rejects(enq(request(2,{role:"agent"})),CallbackConflictError);
+      await assert.rejects(enq(request(2,{role:"admin"})),CallbackConflictError);
       const row=await receipt(original.submissionId);
       assert.equal(row.workspace_id,own.workspace);
       assert.equal(row.state,"queued");
@@ -100,6 +100,30 @@ test("Developer callback persistence on isolated PostgreSQL", {timeout:90000}, a
       const second=request(1);
       await enq(second);
       assert.equal((await receipt(second.submissionId)).outcome,"blocked");
+    });
+    await t.test("each role is recorded faithfully and cannot bypass consent or the same-number lock",async ()=>{
+      const labels = ["Bauträger", "Makler / Vertriebsteam", "Sonstiges", "Keine Angabe"];
+      const categories = ["Bauträger", "Makler", "Projektanfrage", "Projektanfrage"];
+      for (const [index,role] of ["developer", "agent", "other", ""].entries()) {
+        const n = 30 + index;
+        const item = request(n,{role});
+        await assert.rejects(enq({...item,aiCallbackConsent:false}),CallbackConflictError);
+        await enq(item);
+        const row = await first(`select c.role,c.metadata->>'role' as contact_role,l.type,l.metadata->>'role' as lead_role,l.intent
+          from crm_developer_callbacks b join contacts c on c.id=b.contact_id join leads l on l.id=b.lead_id
+          where b.submission_id=$1`, [item.submissionId]);
+        assert.deepEqual(row,{role:labels[index],contact_role:role,type:categories[index],lead_role:role,
+          intent:["DE",labels[index],"Synthetic","campaigns","Synthetic test"].join(" · ")});
+        const job = await claim();
+        assert.equal(job.submissionId,item.submissionId);
+        assert.equal(job.request.role,role);
+        const callId=randomUUID();
+        await recordCallbackCall(item.submissionId,callId,pool);
+        await completeCallback(item.submissionId,{outcome:"interested",note:"Synthetic"},callId,pool);
+        const duplicate=request(n,{role:role==="developer"?"agent":"developer"});
+        await enq(duplicate);
+        assert.equal((await receipt(duplicate.submissionId)).outcome,"blocked");
+      }
     });
     await t.test("manual callbacks do not dial, stale work is escalated",async ()=>{
       const human=request(3,{contactMethod:"human",aiCallbackConsent:false,consentVersion:""});

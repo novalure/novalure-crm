@@ -3,7 +3,7 @@ import { z } from "zod";
 import { parsePhoneNumberFromString } from "libphonenumber-js/max";
 import { crmPayloadDigest } from "../crm-command";
 import { withTenantTransaction, type TenantTransaction, type TenantPool } from "../db/tenant-client";
-import { canDial, consentVersion, type CallbackRequest, type CallbackResult } from "./contract";
+import { callbackRole, canDial, consentVersion, type CallbackRequest, type CallbackResult } from "./contract";
 
 export class CallbackConflictError extends Error {
   constructor() { super("Callback submission or state conflict"); }
@@ -59,8 +59,12 @@ function callCeiling() {
   const value = process.env.CRM_CALLBACK_MAX_COST_CENTS;
   return value && /^[1-9]\d{0,3}$/.test(value) && Number(value)<=3000 ? Number(value) : 0;
 }
+const roleLabels = {
+  developer: "Bauträger", agent: "Makler / Vertriebsteam", other: "Sonstiges", "": "Keine Angabe",
+} satisfies Record<CallbackRequest["role"], string>;
+
 function eligible(request: CallbackRequest) {
-  return request.contactMethod==="ai" && request.role==="developer" && request.aiCallbackConsent===true &&
+  return request.contactMethod==="ai" && callbackRole.safeParse(request.role).success && request.aiCallbackConsent===true &&
     request.consentVersion===consentVersion && canDial(request.phone);
 }
 async function find({tx,workspace,project}: Scope, submissionId: string) {
@@ -113,7 +117,9 @@ const actions: Record<Outcome,string> = {
 
 export async function enqueueCallback(request: CallbackRequest, pool?: TenantPool): Promise<{replayed: boolean}> {
   const ai = request.contactMethod === "ai";
-  if (ai !== request.aiCallbackConsent || (ai && !eligible(request))) throw new CallbackConflictError();
+  if (ai !== request.aiCallbackConsent || (ai ? !eligible(request) : !callbackRole.safeParse(request.role).success)) {
+    throw new CallbackConflictError();
+  }
   if (request.contactMethod !== "email") phone.parse(request.phone);
   return scoped(async scope => {
     const {tx,workspace,project,actor} = scope;
@@ -127,8 +133,10 @@ export async function enqueueCallback(request: CallbackRequest, pool?: TenantPoo
     const state = suppressed ? "closed" : automatic ? "queued" : "manual";
     const next = suppressed ? actions.blocked : ai ? "KI-Rückruf angefordert – Ergebnis prüfen"
       : request.contactMethod === "human" ? "Persönlicher Rückruf angefragt" : "Projektanfrage per E-Mail beantworten";
-    const description = [request.language.toUpperCase(), request.company, request.services.join(", "), request.inquiry].filter(Boolean).join(" · ");
+    // Keep the existing lead categories separate from the visitor's actual form response.
+    const roleLabel = roleLabels[request.role];
     const type = request.role === "agent" ? "Makler" : request.role === "developer" ? "Bauträger" : "Projektanfrage";
+    const description = [request.language.toUpperCase(), roleLabel, request.company, request.services.join(", "), request.inquiry].filter(Boolean).join(" · ");
     const details = JSON.stringify({source:"novalure.eu",submissionId:request.submissionId,language:request.language,
       role:request.role,company:request.company,services:request.services,contactMethod:request.contactMethod,
       callbackWindow:request.callbackWindow,requestedAt:request.requestedAt,aiCallbackConsent:request.aiCallbackConsent,
@@ -137,7 +145,7 @@ export async function enqueueCallback(request: CallbackRequest, pool?: TenantPoo
     const contact = await tx.queryOne<{id:string}>(`
       insert into contacts(workspace_id,project_id,owner_user_id,name,role,source,intent,consent_label,email,phone,metadata)
       values($1,$2,$3,$4,$5,'novalure.eu',$6,'Nur CRM',$7,nullif($8,''),$9::jsonb) returning id`,
-    [workspace,project,actor,request.name,type,description,request.email,request.phone,details]);
+    [workspace,project,actor,request.name,roleLabel,description,request.email,request.phone,details]);
     if (!contact) throw new Error("Missing callback contact");
     const lead = await tx.queryOne<{id:string}>(`
       insert into leads(workspace_id,project_id,contact_id,assigned_to_user_id,source,type,status,intent,next_action,

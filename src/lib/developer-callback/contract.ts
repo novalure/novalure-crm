@@ -3,6 +3,7 @@ import { z } from "zod";
 import { parsePhoneNumberFromString } from "libphonenumber-js/max";
 
 export const consentVersion = "novalure-callback-v1";
+export const callbackRole = z.enum(["developer", "agent", "other", ""]);
 const inputSchema = z.strictObject({
   submissionId: z.uuidv4(),
   language: z.enum(["en", "de", "es"]),
@@ -10,7 +11,7 @@ const inputSchema = z.strictObject({
   email: z.string().max(254).regex(/^[^\s@]+@[^\s@]+\.[^\s@]+$/),
   phone: z.string().regex(/^\+[1-9]\d{7,14}$/),
   company: z.string().max(160),
-  role: z.enum(["developer", "agent", "other", ""]),
+  role: callbackRole,
   inquiry: z.string().max(1500),
   services: z.array(z.enum(["project_presentation", "campaigns", "qualification_handover", "full_journey", "other", "unsure"])).min(1).max(6),
   contactMethod: z.enum(["ai", "human", "email"]),
@@ -86,7 +87,7 @@ export function parseCallback(raw: string, now: number) {
       (contact.services.includes("unsure") && contact.services.length !== 1) ||
       [contact.name, contact.company, contact.inquiry].some(value => value.includes("\0"))) return null;
   if (contact.contactMethod === "ai") {
-    if (!contact.aiCallbackConsent || contact.role !== "developer" || contact.consentVersion !== consentVersion ||
+    if (!contact.aiCallbackConsent || contact.consentVersion !== consentVersion ||
         !canDial(contact.phone)) return null;
   } else if (contact.aiCallbackConsent || contact.consentVersion !== "" || contact.contactMethod !== "human") return null;
   return { clientHash, request: { ...contact, ...schedule(now, contact.callbackWindow) } };

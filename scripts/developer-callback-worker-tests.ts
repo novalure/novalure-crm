@@ -29,7 +29,7 @@ test("authenticated intake, freshness and integrity", t => {
   assert.equal(verifiedBody(raw,new Headers(),time),false);
 });
 test("no implicit AI consent, arbitrary target, timing or provider instructions", () => {
-  for (const change of [{role:"agent"}, {aiCallbackConsent:false}, {aiCallbackConsent:"true"}, {consentVersion:"stale"},
+  for (const change of [{role:"unknown"}, {role:null}, {role:undefined}, {aiCallbackConsent:false}, {aiCallbackConsent:"true"}, {consentVersion:"stale"},
     {contactMethod:"email"}, {tool:"transfer"}, {scheduledAt:"now"}, {language:"fr"}, {phone:"+442079460123"},
     {phone:"+498001234567"}, {services:["unsure","campaigns"]}]) assert.equal(parseCallback(payload(change),time),null);
   const manual = parseCallback(payload({contactMethod:"human", aiCallbackConsent:false, consentVersion:""}),time);

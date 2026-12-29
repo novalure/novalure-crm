@@ -152,10 +152,25 @@ test("only recent website signatures over the exact request are accepted", async
   assert.deepEqual(events, []);
 });
 
+test("each form role can request a call with any valid service selection and separate consent", async () => {
+  for (const role of ["developer", "agent", "other", ""]) {
+    for (const service of ["project_presentation", "campaigns", "qualification_handover", "full_journey", "other", "unsure"]) {
+      const request = { submissionId: randomUUID(), role, services: [service] };
+      await submit(signed(payload({ ...request, aiCallbackConsent: false })), 400);
+      await submit(signed(payload(request)), 202);
+      assert.equal(queued?.submissionId, request.submissionId);
+      assert.equal(queued?.role, role);
+      assert.deepEqual(queued?.services, [service]);
+    }
+  }
+  assert.equal(events.filter(event => event === "enqueue").length, 24);
+  assert.equal(events.includes("dispatch"), false);
+});
+
 test("a valid signature cannot bypass consent, role, number, tenant or scheduling boundaries", async () => {
   await submit(signed("{"), 400);
   await submit(signed(payload().replace("novalure.eu", "example.invalid")), 400);
-  for (const change of [{ aiCallbackConsent: false }, { consentVersion: "stale" }, { role: "agent" },
+  for (const change of [{ aiCallbackConsent: false }, { consentVersion: "stale" }, { role: "admin" }, { role: null },
     { phone: "+12025550123" }, { workspaceId: randomUUID() }, { scheduledAt: new Date(now).toISOString() },
     { contactMethod: "human" }, { assistantId: randomUUID() }]) await submit(signed(payload(change)), 400);
   assert.deepEqual(events, []);

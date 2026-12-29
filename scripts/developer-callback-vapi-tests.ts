@@ -83,6 +83,16 @@ test("one immediate request per language contains only the destination, saved re
   assert.equal(requests.length, 3);
 });
 
+test("roles never change the outbound call or send a profession to Vapi", async (t) => {
+  const requests = transport(t, () => Response.json(call, { status: 201 }));
+  for (const role of ["developer", "agent", "other", ""] as const) {
+    await assert.rejects(startVapiCall({ ...request(), role, aiCallbackConsent: false }), /VAPI_INVALID_REQUEST/);
+    assert.equal(await startVapiCall({ ...request(), role }), callId);
+  }
+  assert.equal(requests.length, 4);
+  assert.equal(new Set(requests.map(({ init }) => init.body)).size, 1);
+});
+
 test("missing configuration, invalid input, path injection and expired requests never dispatch", async (t) => {
   const requests = transport(t, () => Response.json(call, { status: 201 }));
   for (const key of Object.keys(env).filter(key => key.startsWith("DEVELOPER_CALLBACK_VAPI_"))) {
@@ -92,7 +102,7 @@ test("missing configuration, invalid input, path injection and expired requests 
     process.env = { ...env };
   }
   for (const change of [{ phone: number + " ext 1" }, { phone: "+12025550123" }, { language: "fr" }, { language: "constructor" },
-    { role: "agent" }, { contactMethod: "human" }, { aiCallbackConsent: false }, { consentVersion: "stale" },
+    { role: "admin" }, { role: null }, { role: undefined }, { contactMethod: "human" }, { aiCallbackConsent: false }, { consentVersion: "stale" },
     { callbackWindow: "afternoon" }, { scheduledAt: new Date(Date.now() + 60_000).toISOString() },
     { expiresAt: "invalid" }, { expiresAt: new Date(0).toISOString() }, { submissionId: "" }]) {
     await assert.rejects(startVapiCall({ ...request(), ...change } as CallbackRequest), /VAPI_INVALID_REQUEST/);
