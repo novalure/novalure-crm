@@ -149,6 +149,7 @@
     "html2canvas": "^1.4.1",
     "jose": "^5.10.0",
     "jspdf": "^4.2.1",
+    "libphonenumber-js": "1.13.19",
     "next": "16.4.5",
     "pdf-lib": "1.17.1",
     "pdfjs-dist": "6.4.299",

@@ -34,6 +34,8 @@ export type TenantTransactionOptions = Readonly<{
   statementTimeoutMs?: number;
   /** Optional bounded checkout for server-only operations using nested leases. */
   poolAcquireTimeoutMs?: number;
+  /** Require a positive COMMIT acknowledgement before issuing a paid external call. */
+  requireExplicitCommit?: boolean;
 }>;
 
 const uuidPattern =
@@ -248,7 +250,9 @@ export async function withTenantTransaction<Result>(
     if (queryFailure) throw queryFailure;
     active = false;
     const committed = await client.query("commit");
-    if (committed.command && committed.command !== "COMMIT") throw new Error("Tenant transaction did not commit");
+    if ((options.requireExplicitCommit || committed.command) && committed.command !== "COMMIT") {
+      throw new Error("Tenant transaction did not commit");
+    }
     return result;
   } catch (error) {
     active = false;
