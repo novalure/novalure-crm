@@ -112,7 +112,7 @@ test("Developer callback persistence on isolated PostgreSQL", {timeout:90000}, a
         const row = await first(`select c.role,c.metadata->>'role' as contact_role,l.type,l.metadata->>'role' as lead_role,l.intent
           from crm_developer_callbacks b join contacts c on c.id=b.contact_id join leads l on l.id=b.lead_id
           where b.submission_id=$1`, [item.submissionId]);
-        assert.deepEqual(row,{role:labels[index],contact_role:role,type:categories[index],lead_role:role,
+        assert.deepEqual(row,{role:categories[index],contact_role:role,type:categories[index],lead_role:role,
           intent:["DE",labels[index],"Synthetic","campaigns","Synthetic test"].join(" · ")});
         const job = await claim();
         assert.equal(job.submissionId,item.submissionId);

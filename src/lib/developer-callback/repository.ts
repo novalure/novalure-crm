@@ -133,7 +133,7 @@ export async function enqueueCallback(request: CallbackRequest, pool?: TenantPoo
     const state = suppressed ? "closed" : automatic ? "queued" : "manual";
     const next = suppressed ? actions.blocked : ai ? "KI-Rückruf angefordert – Ergebnis prüfen"
       : request.contactMethod === "human" ? "Persönlicher Rückruf angefragt" : "Projektanfrage per E-Mail beantworten";
-    // Keep the existing lead categories separate from the visitor's actual form response.
+    // Keep CRM categories stable for segments and imports. Show the full answer in the intent.
     const roleLabel = roleLabels[request.role];
     const type = request.role === "agent" ? "Makler" : request.role === "developer" ? "Bauträger" : "Projektanfrage";
     const description = [request.language.toUpperCase(), roleLabel, request.company, request.services.join(", "), request.inquiry].filter(Boolean).join(" · ");
@@ -145,7 +145,7 @@ export async function enqueueCallback(request: CallbackRequest, pool?: TenantPoo
     const contact = await tx.queryOne<{id:string}>(`
       insert into contacts(workspace_id,project_id,owner_user_id,name,role,source,intent,consent_label,email,phone,metadata)
       values($1,$2,$3,$4,$5,'novalure.eu',$6,'Nur CRM',$7,nullif($8,''),$9::jsonb) returning id`,
-    [workspace,project,actor,request.name,roleLabel,description,request.email,request.phone,details]);
+    [workspace,project,actor,request.name,type,description,request.email,request.phone,details]);
     if (!contact) throw new Error("Missing callback contact");
     const lead = await tx.queryOne<{id:string}>(`
       insert into leads(workspace_id,project_id,contact_id,assigned_to_user_id,source,type,status,intent,next_action,
