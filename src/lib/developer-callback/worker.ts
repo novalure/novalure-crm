@@ -4,11 +4,15 @@ import { claimCallback, completeCallback, pendingCallbackCalls, recordCallbackCa
 import { pollVapiCall, startVapiCall, vapiConfigured } from "./vapi";
 import { areQueueWorkersPaused } from "../cron/runtime";
 
+export function canReconcile() {
+  return process.env.VERCEL_ENV === "production" && vapiConfigured();
+}
+
 export function dispatchEnabled() {
   const maxCost = process.env.CRM_CALLBACK_MAX_COST_CENTS ?? "";
   const limit = process.env.CRM_CALLBACK_DAILY_LIMIT ?? "";
-  return process.env.VERCEL_ENV === "production" && !areQueueWorkersPaused() &&
-    process.env.NOVALURE_AI_CALLBACK_ENABLED === "true" && vapiConfigured() &&
+  return canReconcile() && !areQueueWorkersPaused() &&
+    process.env.NOVALURE_AI_CALLBACK_ENABLED === "true" &&
     /^(?:all|[1-9]\d?|100)$/.test(limit) && /^[1-9]\d{0,3}$/.test(maxCost) && Number(maxCost) <= 3000;
 }
 

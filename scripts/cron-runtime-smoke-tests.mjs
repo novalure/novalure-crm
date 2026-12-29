@@ -44,6 +44,7 @@ test("production schedules pin the approved booking cadence and workers use shar
   assert.deepEqual(
     vercel.crons.map((entry) => [entry.path, entry.schedule]),
     [
+      ["/api/cron/developer-callbacks", "* * * * *"],
       ["/api/cron/newsletter", "*/5 * * * *"],
       ["/api/cron/notification-digests", "11,41 * * * *"],
       ["/api/cron/lead-proof-retention", "37 3 * * *"],

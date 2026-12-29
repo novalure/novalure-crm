@@ -1,5 +1,6 @@
 import "server-only";
 import { z } from "zod";
+import { parsePhoneNumberFromString } from "libphonenumber-js/max";
 import { crmPayloadDigest } from "../crm-command";
 import { withTenantTransaction, type TenantTransaction, type TenantPool } from "../db/tenant-client";
 import { canDial, consentVersion, type CallbackRequest, type CallbackResult } from "./contract";
@@ -71,6 +72,13 @@ async function find({tx,workspace,project}: Scope, submissionId: string) {
 // A website request is scoped to this enquiry. Never promote it to a reusable
 // contact opt-in. Also check prior refusals for the same destination/identity.
 async function blocked({tx,workspace,project}: Scope, request: CallbackRequest) {
+  const parsed = parsePhoneNumberFromString(request.phone, { extract: false });
+  const aliases = new Set([request.phone.slice(1)]);
+  if (parsed) {
+    // Older contacts may carry the local trunk prefix, including "+353 (0)…".
+    aliases.add(parsed.formatNational().replace(/\D/g, ""));
+    aliases.add(parsed.countryCallingCode + "0" + parsed.nationalNumber);
+  }
   const denial = "opt.?out|abgemeldet|unsubscribe|widerspruch|widerruf|revoked|blocked|gesperrt|do.not.call|stop|^no$|^false$";
   const match = await tx.queryOne(`
     select 1 where exists (
@@ -81,11 +89,11 @@ async function blocked({tx,workspace,project}: Scope, request: CallbackRequest) 
           or (b.state='manual' and b.method='human' and b.created_at>clock_timestamp()-interval '24 hours'))
     ) or exists (
       select 1 from contacts c where c.workspace_id=$1 and c.project_id=$2
-        and (lower(c.email)=lower($5) or regexp_replace(regexp_replace(coalesce(c.phone,''),'[^0-9]','','g'),'^00','')=$6)
+        and (lower(c.email)=lower($5) or regexp_replace(regexp_replace(coalesce(c.phone,''),'[^0-9]','','g'),'^00','')=any($6::text[]))
         and (c.consent_label ~* $7 or exists (
           select 1 from consent_records r where r.workspace_id=c.workspace_id and r.contact_id=c.id
           and r.channel in ('Telefon','Phone','phone','telephone','voice','all') and r.status ~* $7))
-    )`,[workspace,project,hashPhone(workspace,request.phone),request.submissionId,request.email,request.phone.slice(1),denial]);
+    )`,[workspace,project,hashPhone(workspace,request.phone),request.submissionId,request.email,[...aliases],denial]);
   return !!match;
 }
 

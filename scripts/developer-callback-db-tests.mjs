@@ -170,6 +170,12 @@ test("Developer callback persistence on isolated PostgreSQL", {timeout:90000}, a
       assert.equal(await claim(),null);
       assert.equal((await receipt(canceled.submissionId)).title,"Handled by team");
       assert.equal((await receipt(opted.submissionId)).outcome,"blocked");
+      for (const local of ["01 555 0021", "+353 (0)1 555 0021", "00353 1 555 0021"]) {
+        await admin.query("update contacts set phone=$1 where id=$2",[local,(await receipt(opted.submissionId)).contact_id]);
+        const fresh=request(21,{email:"unrelated@example.invalid"});
+        await enq(fresh);
+        assert.equal((await receipt(fresh.submissionId)).outcome,"blocked");
+      }
     });
     await t.test("atomic rollback, no retries after unknown dispatch, and 24-hour exclusion across IDs",async ()=>{
       const bad=request(12,{expiresAt:new Date(Date.now()-120000).toISOString()});
