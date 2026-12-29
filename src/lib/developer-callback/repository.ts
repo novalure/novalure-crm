@@ -31,13 +31,14 @@ async function scoped<T>(operation: (scope: Scope) => Promise<T>, pool?: TenantP
     const member = await tx.queryOne(`
       select p.id from crm_lock_active_member($1,$2) m join projects p on p.workspace_id=$1
       where p.id=$3 and p.status in ('Aktiv','Skaliert') and p.division='REAL_ESTATE_GROWTH'
-        and m.operating_model='novalure_internal' and m.role in ('owner','admin','agent')
+        and m.operating_model='novalure_internal' and m.role in ('owner','admin')
+        and crm_workspace_manager($1)
         and p.data_classification='NOVALURE_INTERNAL' and crm_classification_allowed($1,p.data_classification,p.data_purpose)
         and crm_lock_project_access($1,$3,true) for share of p`, [workspace, actor, project]);
     if (!member) throw new Error("Developer callback project unavailable");
     // All operations are short DB-only transactions. Serialize quota, consent,
     // task and replay checks together. No lock is held during provider calls.
-    await tx.execute("select pg_advisory_xact_lock(hashtextextended($1,0))", [`developer-callback:${workspace}:${project}`]);
+    await tx.execute("select pg_advisory_xact_lock(hashtextextended($1,0))", [`developer-callback:${workspace}`]);
     return operation({tx,workspace,project,actor});
   }, { pool, statementTimeoutMs: 5000, requireExplicitCommit: true });
 }
@@ -57,7 +58,7 @@ function dailyLimit() {
 }
 function callCeiling() {
   const value = process.env.CRM_CALLBACK_MAX_COST_CENTS;
-  return value && /^[1-9]\d{0,3}$/.test(value) && Number(value)<=3000 ? Number(value) : 0;
+  return value === "600" ? 600 : 0;
 }
 const roleLabels = {
   developer: "Bauträger", agent: "Makler / Vertriebsteam", other: "Sonstiges", "": "Keine Angabe",
@@ -75,7 +76,9 @@ async function find({tx,workspace,project}: Scope, submissionId: string) {
 
 // A website request is scoped to this enquiry. Never promote it to a reusable
 // contact opt-in. Also check prior refusals for the same destination/identity.
-async function blocked({tx,workspace,project}: Scope, request: CallbackRequest) {
+// A change of project must never hide an objection. Only inspect the current
+// internal workspace, under manager RLS, and return no other contact details.
+async function blocked({tx,workspace}: Scope, request: CallbackRequest) {
   const parsed = parsePhoneNumberFromString(request.phone, { extract: false });
   const aliases = new Set([request.phone.slice(1)]);
   if (parsed) {
@@ -87,17 +90,17 @@ async function blocked({tx,workspace,project}: Scope, request: CallbackRequest) 
   const match = await tx.queryOne(`
     select 1 where exists (
       select 1 from crm_developer_callbacks b
-      where b.workspace_id=$1 and b.project_id=$2 and b.phone_hash=$3
-        and b.submission_id<>$4 and (b.outcome in ('do_not_call','unknown')
+      where b.workspace_id=$1 and b.phone_hash=$2
+        and b.submission_id<>$3 and (b.outcome in ('do_not_call','unknown')
           or b.state in ('queued','dispatching','calling') or b.started_at>clock_timestamp()-interval '24 hours'
           or (b.state='manual' and b.method='human' and b.created_at>clock_timestamp()-interval '24 hours'))
     ) or exists (
-      select 1 from contacts c where c.workspace_id=$1 and c.project_id=$2
-        and (lower(c.email)=lower($5) or regexp_replace(regexp_replace(coalesce(c.phone,''),'[^0-9]','','g'),'^00','')=any($6::text[]))
-        and (c.consent_label ~* $7 or exists (
+      select 1 from contacts c where c.workspace_id=$1
+        and (lower(c.email)=lower($4) or regexp_replace(regexp_replace(coalesce(c.phone,''),'[^0-9]','','g'),'^00','')=any($5::text[]))
+        and (c.consent_label ~* $6 or exists (
           select 1 from consent_records r where r.workspace_id=c.workspace_id and r.contact_id=c.id
-          and r.channel in ('Telefon','Phone','phone','telephone','voice','all') and r.status ~* $7))
-    )`,[workspace,project,hashPhone(workspace,request.phone),request.submissionId,request.email,[...aliases],denial]);
+          and lower(r.channel) in ('telefon','phone','telephone','voice','all') and r.status ~* $6))
+    )`,[workspace,hashPhone(workspace,request.phone),request.submissionId,request.email,[...aliases],denial]);
   return !!match;
 }
 

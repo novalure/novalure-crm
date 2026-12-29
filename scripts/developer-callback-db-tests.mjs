@@ -27,6 +27,22 @@ test("Developer callback persistence on isolated PostgreSQL", {timeout:90000}, a
   const {admin,pool}=db;
   const windows=["next","morning"];
   const claim=()=>claimCallback(windows,pool);
+  // Simulate a historical claim at its first write. The ledger forbids backdating it later.
+  const historicalClaim=ageMs=>claimCallback(windows,{
+    async connect(){
+      const client=await pool.connect();
+      return {
+        release:client.release.bind(client),
+        async query(sql,...params){
+          const result=await client.query(sql,...params);
+          if (typeof sql==="string" && sql.includes("returning statement_timestamp() as at") && result.rows.length) {
+            result.rows[0].at=new Date(Date.now()-ageMs);
+          }
+          return result;
+        },
+      };
+    },
+  });
   const enq=r=>enqueueCallback(r,pool);
   const first=async (sql,params=[]) => (await admin.query(sql,params)).rows[0];
   const receipt=id=>first(`select b.*,t.title,t.metadata as task_meta,t.status as task_status,l.next_action
@@ -41,7 +57,7 @@ test("Developer callback persistence on isolated PostgreSQL", {timeout:90000}, a
   };
   const configure=({workspace,actor,project})=>Object.assign(process.env,{
     CRM_CALLBACK_WORKSPACE_ID:workspace,CRM_CALLBACK_OWNER_ID:actor,CRM_CALLBACK_PROJECT_ID:project,
-    CRM_CALLBACK_DAILY_LIMIT:"all",CRM_CALLBACK_MAX_COST_CENTS:"100",
+    CRM_CALLBACK_DAILY_LIMIT:"all",CRM_CALLBACK_MAX_COST_CENTS:"600",
   });
   try {
     await applySalesSchema(db,{maxMigrationNumber:90});
@@ -79,7 +95,7 @@ test("Developer callback persistence on isolated PostgreSQL", {timeout:90000}, a
       assert.equal(claimed[0].submissionId,original.submissionId);
       const row=await receipt(original.submissionId);
       assert.equal(row.payload,null);
-      assert.equal(row.reserved_cents,100);
+      assert.equal(row.reserved_cents,600);
       const callId=randomUUID();
       await recordCallbackCall(original.submissionId,callId,pool);
       await recordCallbackCall(original.submissionId,callId,pool);
@@ -102,6 +118,7 @@ test("Developer callback persistence on isolated PostgreSQL", {timeout:90000}, a
       assert.equal((await receipt(second.submissionId)).outcome,"blocked");
     });
     await t.test("each role is recorded faithfully and cannot bypass consent or the same-number lock",async ()=>{
+      configure(await seed());
       const labels = ["Bauträger", "Makler / Vertriebsteam", "Sonstiges", "Keine Angabe"];
       const categories = ["Bauträger", "Makler", "Projektanfrage", "Projektanfrage"];
       for (const [index,role] of ["developer", "agent", "other", ""].entries()) {
@@ -126,6 +143,7 @@ test("Developer callback persistence on isolated PostgreSQL", {timeout:90000}, a
       }
     });
     await t.test("manual callbacks do not dial, stale work is escalated",async ()=>{
+      configure(own);
       const human=request(3,{contactMethod:"human",aiCallbackConsent:false,consentVersion:""});
       await enq(human);
       assert.equal((await receipt(human.submissionId)).task_meta.actionType,"callback");
@@ -134,8 +152,7 @@ test("Developer callback persistence on isolated PostgreSQL", {timeout:90000}, a
       const uncertain=request(5);
       await enq(old);
       await enq(uncertain);
-      assert.equal((await claim()).submissionId,uncertain.submissionId);
-      await admin.query("update crm_developer_callbacks set started_at=now()-interval '10 minutes' where submission_id=$1",[uncertain.submissionId]);
+      assert.equal((await historicalClaim(600000)).submissionId,uncertain.submissionId);
       await pendingCallbackCalls(5,pool);
       assert.equal((await receipt(old.submissionId)).outcome,"expired");
       assert.equal((await receipt(uncertain.submissionId)).outcome,"unknown");
@@ -148,21 +165,21 @@ test("Developer callback persistence on isolated PostgreSQL", {timeout:90000}, a
       const a=request(6), b=request(7);
       await enq(a);
       await enq(b);
-      for (const value of ["","0","3001","1.5","3e2"]) {
+      for (const value of ["","0","599","601","3001","1.5","3e2"]) {
         process.env.CRM_CALLBACK_MAX_COST_CENTS=value;
         assert.equal(await claim(),null);
       }
-      process.env.CRM_CALLBACK_MAX_COST_CENTS="1600";
+      process.env.CRM_CALLBACK_MAX_COST_CENTS="600";
       process.env.CRM_CALLBACK_DAILY_LIMIT="1";
       const issued=(await Promise.all([claim(),claim()])).filter(Boolean);
       assert.equal(issued.length,1);
       await completeCallback(issued[0].submissionId,{outcome:"failed",note:"No delivery"},undefined,pool);
       assert.equal(await claim(),null);
       process.env.CRM_CALLBACK_DAILY_LIMIT="all";
-      const c=request(8);
-      await enq(c);
-      process.env.CRM_CALLBACK_MAX_COST_CENTS="1400";
-      assert.equal((await Promise.all([claim(),claim()])).filter(Boolean).length,1);
+      for (const n of [8,42,43,44]) await enq(request(n));
+      const finalClaims = await Promise.all(Array.from({length:5},claim));
+      assert.equal(finalClaims.filter(Boolean).length,4);
+      assert.equal(await claim(),null);
       const summary=await first(`select sum(reserved_cents)::int as used,count(*) filter (where outcome='budget')::int as denied
         from crm_developer_callbacks where workspace_id=$1`,[other.workspace]);
       assert.deepEqual(summary,{used:3000,denied:1});
@@ -171,18 +188,50 @@ test("Developer callback persistence on isolated PostgreSQL", {timeout:90000}, a
         tx=>tx.execute("update crm_developer_callback_budget set reserved_cents=1 where workspace_id=$1",[other.workspace]),
         {pool}),/cannot be reversed/);
     });
+    await t.test("workspace-wide objections survive project changes, with tenant and manager boundaries",async ()=>{
+      const scope=await seed();
+      configure(scope);
+      const second=randomUUID();
+      await admin.query("insert into projects(id,workspace_id,name,type,division) values($1,$2,'Other synthetic project','Bauträger','REAL_ESTATE_GROWTH')",[second,scope.workspace]);
+      const past=request(55);
+      await enq(past);
+      await claim();
+      const callId=randomUUID();
+      await recordCallbackCall(past.submissionId,callId,pool);
+      await completeCallback(past.submissionId,{outcome:"do_not_call",note:"stop"},callId,pool);
+      await assert.rejects(withTenantTransaction({actorId:scope.actor,workspaceId:scope.workspace},
+        tx=>tx.execute("update crm_developer_callbacks set outcome='interested' where submission_id=$1",[past.submissionId]),
+        {pool}),/Callback history is immutable/);
+      configure({...scope,project:second});
+      const retry=request(55,{email:"distinct@example.invalid"});
+      await enq(retry);
+      assert.equal((await receipt(retry.submissionId)).outcome,"blocked");
+      const globalContact=request(56);
+      await enq(globalContact);
+      await admin.query(`insert into contacts(workspace_id,owner_user_id,name,role,source,intent,consent_label,phone)
+        values ($1,$2,'Global synthetic contact','Makler','Manual','Stop','Opt-out',$3)`,
+        [scope.workspace,scope.actor,globalContact.phone]);
+      assert.equal(await claim(),null);
+      assert.equal((await receipt(globalContact.submissionId)).outcome,"blocked");
+      await admin.query("update workspace_users set status='suspended' where id=$1",[scope.actor]);
+      await assert.rejects(claim());
+      configure(await seed());
+      const unrelated=request(56);
+      await enq(unrelated);
+      assert.equal((await claim()).submissionId,unrelated.submissionId);
+    });
     await t.test("opt-outs and staff changes are checked before the irreversible claim",async ()=>{
       configure(own);
       const optOut=request(9);
       await enq(optOut);
       const callId=randomUUID();
-      assert.equal((await claim()).submissionId,optOut.submissionId);
+      assert.equal((await historicalClaim(2*86400000)).submissionId,optOut.submissionId);
       await recordCallbackCall(optOut.submissionId,callId,pool);
       await completeCallback(optOut.submissionId,{outcome:"do_not_call",note:"No calls"},callId,pool);
       const done=await receipt(optOut.submissionId);
       assert.equal(done.task_status,"done");
       assert.equal((await first("select status from consent_records where channel='Telefon' and contact_id=$1",[done.contact_id])).status,"Opt-out");
-      await admin.query("update crm_developer_callbacks set started_at=now()-interval '2 days' where submission_id=$1",[optOut.submissionId]);
+      assert.ok(new Date(done.started_at).getTime() < Date.now()-86400000);
       const repeat=request(9,{email:"different@example.invalid"});
       await enq(repeat);
       assert.equal((await receipt(repeat.submissionId)).outcome,"blocked");
@@ -213,7 +262,7 @@ test("Developer callback persistence on isolated PostgreSQL", {timeout:90000}, a
       await assert.rejects(completeCallback(id,{outcome:"interested",note:"No call ID"},undefined,pool),CallbackConflictError);
       await completeCallback(id,{outcome:"unknown",note:"No confirmation"},undefined,pool);
       assert.equal((await receipt(id)).outcome,"unknown");
-      assert.equal((await receipt(id)).reserved_cents,100);
+      assert.equal((await receipt(id)).reserved_cents,600);
       assert.equal(await claim(),null);
     });
     await t.test("missing COMMIT acknowledgement withholds a paid dispatch even when PostgreSQL committed",async ()=>{
@@ -240,7 +289,7 @@ test("Developer callback persistence on isolated PostgreSQL", {timeout:90000}, a
       assert.equal(acknowledgementsRemoved,1);
       const row=await receipt(enquiry.submissionId);
       assert.equal(row.state,"dispatching");
-      assert.equal(row.reserved_cents,100);
+      assert.equal(row.reserved_cents,600);
       assert.equal(row.provider_call_id,null);
       assert.equal(await claim(),null);
       assert.deepEqual(await enq(enquiry),{replayed:true});

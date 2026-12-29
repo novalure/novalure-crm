@@ -19,7 +19,7 @@ create table public.crm_developer_callbacks (
   state text not null check (state in ('manual','queued','dispatching','calling','closed')),
   payload jsonb,
   started_at timestamptz,
-  reserved_cents integer not null default 0 check (reserved_cents between 0 and 3000),
+  reserved_cents integer not null default 0 check (reserved_cents in (0,600)),
   provider_call_id text check (provider_call_id ~ '^[a-zA-Z0-9_-]{1,128}$'),
   last_poll_at timestamptz,
   outcome text check (outcome in ('interested','human_requested','later','declined','do_not_call',
@@ -51,7 +51,7 @@ create table public.crm_developer_callbacks (
 create index crm_developer_callbacks_due on public.crm_developer_callbacks
   (workspace_id,project_id,state,scheduled_at) where state in ('queued','dispatching','calling');
 create index crm_developer_callbacks_phone on public.crm_developer_callbacks
-  (workspace_id,project_id,phone_hash,started_at) where phone_hash is not null;
+  (workspace_id,phone_hash,started_at) where phone_hash is not null;
 create index crm_developer_callbacks_usage on public.crm_developer_callbacks
   (workspace_id,project_id,started_at) where started_at is not null;
 
@@ -66,6 +66,25 @@ create policy developer_callback_internal on public.crm_developer_callbacks
 revoke all on public.crm_developer_callbacks from public,novalure_app,novalure_tenant_app;
 grant select,insert,update (state,payload,started_at,reserved_cents,provider_call_id,last_poll_at,outcome,closed_at)
   on public.crm_developer_callbacks to novalure_tenant_app;
+
+-- A closed call cannot be re-opened, and a provider receipt cannot be replaced.
+create function public.crm_callback_guard_history() returns trigger
+language plpgsql set search_path=pg_catalog,public as $$
+begin
+  if old.state='closed'
+    or (old.provider_call_id is not null and new.provider_call_id is distinct from old.provider_call_id)
+    or (old.started_at is not null and new.started_at is distinct from old.started_at)
+    or (new.state<>old.state and new.state<>'closed'
+        and not (old.state='queued' and new.state='dispatching')
+        and not (old.state='dispatching' and new.state='calling')) then
+    raise exception using errcode='23514',message='Callback history is immutable';
+  end if;
+  return new;
+end
+$$;
+revoke all on function public.crm_callback_guard_history() from public,novalure_app,novalure_tenant_app;
+create trigger developer_callback_history before update on public.crm_developer_callbacks
+  for each row execute function public.crm_callback_guard_history();
 
 -- A single workspace allowance survives changes to the receiving project,
 -- owner or configured per-call ceiling. No release on errors or ambiguity.

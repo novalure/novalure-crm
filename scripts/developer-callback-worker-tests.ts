@@ -74,6 +74,14 @@ test("a single claim starts a call, then reconciles it outside office hours", as
   await processCallbacks({...deps,now:()=>time+12*3600000,pendingCallbackCalls:async()=>calls});
   assert.deepEqual(done,["called","saved","interested"]);
 });
+test("no paid claim starts when provider setup would cross a Dublin cutoff", async () => {
+  const {deps}=fake();
+  const seen:string[][]=[];
+  for (const instant of ["2026-12-29T11:59:50Z","2026-12-29T17:59:30Z","2026-06-29T16:59:59Z"]) {
+    await processCallbacks({...deps,now:()=>Date.parse(instant),claimCallback:async windows=>{seen.push(windows);return null;}});
+  }
+  assert.deepEqual(seen,[["next"]]);
+});
 test("an ambiguous POST cannot dispatch again", async () => {
   const {deps,done} = fake();
   deps.startVapiCall = async () => { done.push("timeout"); throw Error(); };

@@ -13,7 +13,7 @@ export function dispatchEnabled() {
   const limit = process.env.CRM_CALLBACK_DAILY_LIMIT ?? "";
   return canReconcile() && !areQueueWorkersPaused() &&
     process.env.NOVALURE_AI_CALLBACK_ENABLED === "true" &&
-    /^(?:all|[1-9]\d?|100)$/.test(limit) && /^[1-9]\d{0,3}$/.test(maxCost) && Number(maxCost) <= 3000;
+    /^(?:all|[1-9]\d?|100)$/.test(limit) && maxCost === "600";
 }
 
 const production = {
@@ -35,7 +35,10 @@ export async function processCallbacks(deps = production) {
     } catch { errors++; } // Reconcile on a later GET, never issue a second POST.
   }));
 
-  const windows = allowedWindows(deps.now());
+  const now = deps.now();
+  // Leave room for the provider's scheduled start without crossing a window.
+  const afterSetup = allowedWindows(now + 30_000);
+  const windows = allowedWindows(now).filter(window => afterSetup.includes(window));
   if (!windows.length || !deps.dispatchEnabled()) return { started, completed, errors };
   const job = await deps.claimCallback(windows);
   if (!job) return { started, completed, errors };

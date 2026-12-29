@@ -122,13 +122,21 @@ export async function startVapiCall(request: CallbackRequest): Promise<string> {
       !(Date.parse(request.scheduledAt) <= now && now < expiry)) {
     throw new Error("VAPI_INVALID_REQUEST");
   }
+  // Dublin's windows change on whole UTC hours in both winter and summer.
+  // The next hour is the only possible boundary within the next 75 seconds.
+  const nextHour = now - now % 3_600_000 + 3_600_000;
+  const earliest = now + 15_000;
+  const latest = Math.min(earliest + 60_000, expiry - 1_000,
+    allowedWindows(nextHour).includes(request.callbackWindow) ? Infinity : nextHour - 1_000);
+  if (latest <= earliest) throw new Error("VAPI_INVALID_REQUEST");
   for (const [id, until] of attempted) if (until <= now) attempted.delete(id);
   const key = submissionId.toLowerCase();
   if (attempted.has(key)) throw new Error("VAPI_ALREADY_ATTEMPTED");
   attempted.set(key, expiry);
 
   const body = JSON.stringify({
-    assistantId: cfg.assistantId, phoneNumberId: cfg.phoneNumberId,
+    assistantId: cfg.assistantId, assistantVersion: "v5", phoneNumberId: cfg.phoneNumberId,
+    schedulePlan: { earliestAt: new Date(earliest).toISOString(), latestAt: new Date(latest).toISOString() },
     customer: { number },
     assistantOverrides: {
       firstMessageMode: "assistant-speaks-first",
@@ -149,7 +157,7 @@ export async function startVapiCall(request: CallbackRequest): Promise<string> {
 }
 
 const callState = z.object({
-  status: z.enum(["queued", "ringing", "in-progress", "forwarding", "ended"]),
+  status: z.enum(["scheduled", "queued", "ringing", "in-progress", "forwarding", "ended"]),
   endedReason: z.string().nullish(),
   endedAt: z.string().nullish(),
   artifact: z.object({ structuredOutputs: z.unknown().optional() }).nullish(),
@@ -157,14 +165,15 @@ const callState = z.object({
 const outputSchema = z.object({ result: z.strictObject({ outcome: z.enum(Object.keys(notes) as CallbackResult["outcome"][]) }) });
 const connected = new Set([
   "customer-ended-call", "assistant-ended-call", "assistant-ended-call-after-message-spoken",
-  "assistant-ended-call-with-hangup-task", "assistant-said-end-call-phrase", "exceeded-max-duration",
+  "assistant-ended-call-with-hangup-task", "assistant-said-end-call-phrase", "exceeded-max-duration", "silence-timed-out",
   "call.in-progress.sip-completed-call", "call.in-progress.twilio-completed-call", "vonage-completed",
 ]);
 const connectionFailures = new Set([
   "sip-outbound-unallocated-number", "sip-outbound-carrier-released-call", "twilio-failed-to-connect-call",
   "twilio-reported-customer-misdialed", "vonage-failed-to-connect-call", "vonage-rejected",
-  "assistant-join-timed-out", "worker-shutdown", "phone-call-provider-closed-websocket",
+  "assistant-join-timed-out",
 ]);
+const interrupted = new Set(["worker-shutdown", "phone-call-provider-closed-websocket"]);
 
 function result(outcome: CallbackResult["outcome"]): CallbackResult {
   return { outcome, note: notes[outcome] };
@@ -189,12 +198,12 @@ export async function pollVapiCall(callId: string, request: Pick<CallbackRequest
   const parsed = outputSchema.safeParse(selected);
   if (parsed.success && parsed.data.result.outcome === "do_not_call") return result("do_not_call");
   if (["customer-busy", "customer-did-not-answer", "voicemail"].includes(endedReason ?? "")) return result("no_answer");
-  if (!endedReason) return result("unknown");
-  if (connectionFailures.has(endedReason) || endedReason.startsWith("call.start.error-")) return result("failed");
-  if (!connected.has(endedReason)) return result("unknown");
-  if (parsed.success) return result(parsed.data.result.outcome);
-  // A GET can see the ended state before the structured output is ready.
+  if (endedReason && (connectionFailures.has(endedReason) || endedReason.startsWith("call.start.error-"))) return result("failed");
+  // Even an interrupted call can have a delayed opt-out. Wait for the selected
+  // output before closing it. The worker bounds polling if endedAt is missing.
   const age = Date.now() - Date.parse(endedAt ?? "");
-  if (selected === undefined && age >= 0 && age < 300_000) return null;
-  return result("unknown");
+  if (!parsed.success && (!Number.isFinite(age) || age < 300_000)) return null;
+  if (endedReason && interrupted.has(endedReason)) return result("failed");
+  if (!endedReason || !connected.has(endedReason) || !parsed.success) return result("unknown");
+  return result(parsed.data.result.outcome);
 }

@@ -21,7 +21,7 @@ const contact = {
 const env = {
   NODE_ENV: "test" as const,
   VERCEL_ENV: "production", NOVALURE_CALLBACK_SECRET: randomUUID(), CRON_SECRET: randomUUID(),
-  NOVALURE_AI_CALLBACK_ENABLED: "true", CRM_CALLBACK_DAILY_LIMIT: "5", CRM_CALLBACK_MAX_COST_CENTS: "150",
+  NOVALURE_AI_CALLBACK_ENABLED: "true", CRM_CALLBACK_DAILY_LIMIT: "5", CRM_CALLBACK_MAX_COST_CENTS: "600",
 };
 const previous = process.env;
 class CallbackConflictError extends Error {}
@@ -178,7 +178,8 @@ test("a valid signature cannot bypass consent, role, number, tenant or schedulin
 
 test("AI intake fails closed when disabled or unconfigured while a manual request can still be queued", async () => {
   for (const flags of [{ NOVALURE_AI_CALLBACK_ENABLED: "false" }, { NOVALURE_WORKERS_PAUSED: "1" },
-    { CRM_CALLBACK_DAILY_LIMIT: "0" }, { CRM_CALLBACK_MAX_COST_CENTS: "0" }]) {
+    { CRM_CALLBACK_DAILY_LIMIT: "0" }, { CRM_CALLBACK_MAX_COST_CENTS: "0" },
+    { CRM_CALLBACK_MAX_COST_CENTS: "599" }, { CRM_CALLBACK_MAX_COST_CENTS: "601" }]) {
     process.env = { ...env, ...flags };
     await submit(signed(), 503);
   }

@@ -46,7 +46,7 @@ function transport(t: TestContext, respond: () => Promise<Response> | Response) 
   return requests;
 }
 
-test("one immediate request per language contains only the destination, saved resources and fixed overrides", async (t) => {
+test("one scheduled request per language pins the assistant, bounds expiry and preserves the fixed overrides", async (t) => {
   const requests = transport(t, () => Response.json(call, { status: 201 }));
   assert.equal(vapiConfigured(), true);
   for (const [language, name, transparency] of [
@@ -67,7 +67,8 @@ test("one immediate request per language contains only the destination, saved re
     assert.match(greeting, /NovaLure/);
     assert.doesNotMatch(greeting, /@|Synthetic|\d/);
     assert.deepEqual(body, {
-      assistantId, phoneNumberId, customer: { number },
+      assistantId, assistantVersion: "v5", phoneNumberId, customer: { number },
+      schedulePlan: { earliestAt: "2026-12-29T10:00:15.000Z", latestAt: "2026-12-29T10:00:59.000Z" },
       assistantOverrides: {
         firstMessageMode: "assistant-speaks-first", firstMessage: greeting,
         variableValues: { callbackLanguage: name },
@@ -81,6 +82,40 @@ test("one immediate request per language contains only the destination, saved re
     });
   }
   assert.equal(requests.length, 3);
+});
+
+test("Vapi can start only within the chosen Dublin window in winter and summer", async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const requests = transport(t, () => Response.json(call, { status: 201 }));
+  for (const [time, callbackWindow, latestAt] of [
+    ["2026-12-29T11:59:20Z", "morning", "2026-12-29T11:59:59.000Z"],
+    ["2026-06-29T10:59:20Z", "morning", "2026-06-29T10:59:59.000Z"],
+    ["2026-12-29T17:59:20Z", "next", "2026-12-29T17:59:59.000Z"],
+    ["2026-06-29T16:59:20Z", "afternoon", "2026-06-29T16:59:59.000Z"],
+    ["2026-06-29T10:59:20Z", "next", "2026-06-29T11:00:35.000Z"],
+  ] as const) {
+    now = Date.parse(time);
+    await startVapiCall({ ...request(), callbackWindow, expiresAt: new Date(now + 120_000).toISOString() });
+    const body = JSON.parse(String(requests.at(-1)!.init.body));
+    assert.deepEqual(body.schedulePlan, { earliestAt: new Date(now + 15_000).toISOString(), latestAt });
+  }
+  assert.equal(requests.length, 5);
+});
+
+test("no POST if the window or request expires before a scheduling interval remains", async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const requests = transport(t, () => Response.json(call, { status: 201 }));
+  await assert.rejects(startVapiCall({ ...request(), expiresAt: new Date(now + 16_000).toISOString() }), /VAPI_INVALID_REQUEST/);
+  for (const [time, callbackWindow] of [
+    ["2026-06-29T10:59:44Z", "morning"], ["2026-12-29T17:59:50Z", "afternoon"],
+    ["2026-06-29T16:59:59Z", "next"],
+  ] as const) {
+    now = Date.parse(time);
+    await assert.rejects(startVapiCall({ ...request(), callbackWindow }), /VAPI_INVALID_REQUEST/);
+  }
+  assert.equal(requests.length, 0);
 });
 
 test("roles never change the outbound call or send a profession to Vapi", async (t) => {
@@ -179,7 +214,7 @@ test("wait for analysis, trust only the selected typed result, and never copy tr
   transport(t, () => Response.json({
     ...ended, transcript: "private transcript", analysis: { structuredData: { outcome: "interested" } }, ...change,
   }));
-  for (const status of ["queued", "ringing", "in-progress", "forwarding"]) {
+  for (const status of ["scheduled", "queued", "ringing", "in-progress", "forwarding"]) {
     change = { status, artifact: output("interested") };
     assert.equal(await pollVapiCall(callId, request()), null);
   }
@@ -196,6 +231,46 @@ test("wait for analysis, trust only the selected typed result, and never copy tr
     change = { artifact: output(outcome) };
     assert.equal((await pollVapiCall(callId, request()))?.outcome, outcome);
   }
+});
+
+test("a later GET can recover a request after silence or a withdrawal after a dropped call", async (t) => {
+  const recent = { ...ended, endedAt: new Date(Date.now() - 60_000).toISOString() };
+  let state: object = {};
+  const requests = transport(t, () => Response.json(state));
+  for (const [endedReason, outcome] of [
+    ["silence-timed-out", "human_requested"], ["silence-timed-out", "do_not_call"],
+    ["worker-shutdown", "do_not_call"], ["phone-call-provider-closed-websocket", "do_not_call"],
+    ["call.in-progress.error-vapifault-worker-died", "do_not_call"],
+  ]) {
+    state = { ...recent, endedReason };
+    assert.equal(await pollVapiCall(callId, request()), null);
+    state = { ...recent, endedReason, artifact: { structuredOutputs: { [outputId]: { result: null } } } };
+    assert.equal(await pollVapiCall(callId, request()), null);
+    state = { ...recent, endedReason, artifact: output(outcome) };
+    assert.equal((await pollVapiCall(callId, request()))?.outcome, outcome);
+  }
+  assert.ok(requests.every(({ url, init }) => url === api + "/" + callId && init.method === "GET"));
+});
+
+test("only potential conversations wait for analysis and missing results never imply interest", async (t) => {
+  let state: object = {};
+  transport(t, () => Response.json(state));
+  const recent = { ...ended, endedAt: new Date(Date.now() - 299_999).toISOString() };
+  for (const [endedReason, outcome] of [
+    ["silence-timed-out", "unknown"], ["worker-shutdown", "failed"],
+    ["phone-call-provider-closed-websocket", "failed"], ["unrecognized-provider-reason", "unknown"],
+  ]) {
+    state = { ...recent, endedReason };
+    assert.equal(await pollVapiCall(callId, request()), null);
+    state = { ...recent, endedReason, endedAt: new Date(Date.now() - 300_000).toISOString() };
+    assert.equal((await pollVapiCall(callId, request()))?.outcome, outcome);
+  }
+  state = { ...ended, endedReason: "worker-shutdown", endedAt: null };
+  assert.equal(await pollVapiCall(callId, request()), null);
+  state = { ...recent, endedReason: "customer-did-not-answer" };
+  assert.equal((await pollVapiCall(callId, request()))?.outcome, "no_answer");
+  state = { ...recent, endedReason: "call.start.error-get-transport" };
+  assert.equal((await pollVapiCall(callId, request()))?.outcome, "failed");
 });
 
 test("missed calls and technical faults cannot turn into positive enquiries, withdrawal takes priority", async (t) => {
