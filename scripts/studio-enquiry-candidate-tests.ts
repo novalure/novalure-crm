@@ -9,6 +9,7 @@ const qaHost = "ep-synthetic-candidate-123-pooler.eu-west-2.aws.neon.tech";
 const productionHost = "ep-synthetic-production-456-pooler.eu-west-2.aws.neon.tech";
 const package4Ref = "refs/heads/codex/evelyn-crm-package4-integration";
 const outlookRef = "refs/heads/codex/crm-outlook-main-integration-20261126";
+const callbackRef = "refs/heads/codex/developer-callback-release-20261229";
 const workflowPath = "novalure/novalure-crm/.github/workflows/livegang-e2e.yml";
 
 function profile(ref = package4Ref): NodeJS.ProcessEnv {
@@ -35,7 +36,7 @@ function profile(ref = package4Ref): NodeJS.ProcessEnv {
 const request = (url = origin + pathname, method = "POST") => ({ url, method });
 
 test("only the complete local Actions profile yields public target coordinates", () => {
-  for (const ref of [package4Ref, outlookRef]) {
+  for (const ref of [package4Ref, outlookRef, callbackRef]) {
     const env = profile(ref);
     assert.deepEqual(studioEnquiryCandidateBinding(env), {
       host: qaHost, name: "neondb", role: "novalure_app", project: "synthetic-candidate-123", branch: "br-synthetic-candidate-123",
@@ -47,6 +48,8 @@ test("only the complete local Actions profile yields public target coordinates",
 });
 
 test("only the exact workflow on the selected candidate branch can activate the profile", () => {
+  assert.equal(studioEnquiryCandidateBinding(profile(callbackRef + "-other")), null);
+  assert.equal(studioEnquiryCandidateBinding({ ...profile(callbackRef), GITHUB_WORKFLOW_REF: `${workflowPath}@${outlookRef}` }), null);
   const outlook = profile(outlookRef);
   outlook.GITHUB_WORKFLOW_REF = `${workflowPath}@${package4Ref}`;
   assert.equal(studioEnquiryCandidateBinding(outlook), null);
