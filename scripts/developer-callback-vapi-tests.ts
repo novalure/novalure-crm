@@ -8,6 +8,7 @@ const api = "https://api.vapi.ai/call";
 const assistantId = randomUUID(), phoneNumberId = randomUUID(), outputId = randomUUID(), callId = randomUUID();
 const number = "+353890110123"; // ComReg's reserved drama range. All HTTP is mocked.
 const env = {
+  NODE_ENV: "test" as const,
   DEVELOPER_CALLBACK_VAPI_API_KEY: "synthetic-only-do-not-use",
   DEVELOPER_CALLBACK_VAPI_ASSISTANT_ID: assistantId,
   DEVELOPER_CALLBACK_VAPI_PHONE_NUMBER_ID: phoneNumberId,
@@ -84,7 +85,7 @@ test("one immediate request per language contains only the destination, saved re
 
 test("missing configuration, invalid input, path injection and expired requests never dispatch", async (t) => {
   const requests = transport(t, () => Response.json(call, { status: 201 }));
-  for (const key of Object.keys(env)) {
+  for (const key of Object.keys(env).filter(key => key.startsWith("DEVELOPER_CALLBACK_VAPI_"))) {
     delete process.env[key];
     assert.equal(vapiConfigured(), false);
     await assert.rejects(startVapiCall(request()), /VAPI_NOT_CONFIGURED/);

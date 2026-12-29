@@ -19,6 +19,7 @@ const contact = {
   aiCallbackConsent: true, consentVersion,
 };
 const env = {
+  NODE_ENV: "test" as const,
   VERCEL_ENV: "production", NOVALURE_CALLBACK_SECRET: randomUUID(), CRON_SECRET: randomUUID(),
   NOVALURE_AI_CALLBACK_ENABLED: "true", CRM_CALLBACK_DAILY_LIMIT: "5", CRM_CALLBACK_MAX_COST_CENTS: "150",
 };

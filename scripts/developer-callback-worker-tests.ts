@@ -16,7 +16,7 @@ const request = parseCallback(payload(),time)!.request;
 test("authenticated intake, freshness and integrity", t => {
   const prior = process.env;
   const secret = randomUUID();
-  process.env = { NOVALURE_CALLBACK_SECRET: secret };
+  process.env = { NODE_ENV: "test", NOVALURE_CALLBACK_SECRET: secret };
   t.after(() => { process.env = prior; });
   const raw = payload();
   const headers = new Headers({
