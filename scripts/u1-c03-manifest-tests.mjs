@@ -76,6 +76,36 @@ test("environment manifest separates expected names from unverified remote parit
   );
 });
 
+test("developer callback credentials and configuration remain conditional and server-only in production", async () => {
+  const manifest = await json("config/vercel-environment-manifest.json");
+  const expected = new Map([
+    ["CRM_CALLBACK_DAILY_LIMIT", "configuration"],
+    ["CRM_CALLBACK_MAX_COST_CENTS", "configuration"],
+    ["CRM_CALLBACK_OWNER_ID", "configuration"],
+    ["CRM_CALLBACK_PROJECT_ID", "configuration"],
+    ["CRM_CALLBACK_WORKSPACE_ID", "configuration"],
+    ["DEVELOPER_CALLBACK_VAPI_API_KEY", "secret"],
+    ["DEVELOPER_CALLBACK_VAPI_ASSISTANT_ID", "configuration"],
+    ["DEVELOPER_CALLBACK_VAPI_OUTPUT_ID", "configuration"],
+    ["DEVELOPER_CALLBACK_VAPI_PHONE_NUMBER_ID", "configuration"],
+    ["NOVALURE_AI_CALLBACK_ENABLED", "configuration"],
+    ["NOVALURE_CALLBACK_SECRET", "secret"],
+  ]);
+  const groups = manifest.runtimeConditional.filter(({ feature }) => feature.startsWith("developer-callback-"));
+  assert.deepEqual(groups.flatMap(({ names }) => names).sort(), [...expected.keys()].sort());
+  for (const group of groups) {
+    assert.equal(group.serverOnly, true);
+    assert.deepEqual(group.targets, ["production"]);
+    assert.equal(Object.hasOwn(group, "value"), false);
+    for (const name of group.names) {
+      assert.equal(group.kind, expected.get(name));
+      assert.equal(manifest.runtimeRequired.some(entry => entry.name === name), false);
+      assert.equal(manifest.platformProvided.includes(name), false);
+      assert.equal(manifest.ciBuildFallbacks.includes(name), false);
+    }
+  }
+});
+
 test("commerce host configuration and credentials remain server-only conditional metadata", async () => {
   const manifest = await json("config/vercel-environment-manifest.json");
   const expected = new Map([

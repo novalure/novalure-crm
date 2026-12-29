@@ -67,12 +67,31 @@ async function current() { const value = await api(main, scoped()); assert.equal
 async function stage(value) { await panel().getByLabel('Nächster Beratungsschritt', { exact: true }).selectOption(value); }
 async function refresh() { const response = main.waitForResponse(value => new URL(value.url()).pathname === endpoint && value.request().method() === 'GET'); await panel().getByRole('button', { name: 'Stand aktualisieren', exact: true }).click(); assert.equal((await response).status(), 200); await expect(panel().getByText('Der aktuelle Stand wird geprüft.', { exact: true })).toHaveCount(0); }
 async function save(target, operation) {
-  const captured = main.waitForResponse(value => new URL(value.url()).pathname === endpoint && value.request().method() === 'POST' && value.request().postDataJSON().operation === operation)
-    .then(async response => {
-      try { return { response, body: await response.json() }; }
-      catch (error) { throw new Error(scrub('ADVISORY_SAVE_RESPONSE ' + operation + ': ' + (error.stack || error.message))); }
-    });
-  const [{ response: result, body }] = await Promise.all([captured, target.locator('button[type=submit]').click()]);
+  // Chromium can discard the CDP response body. Clone the actual fetch response before the UI consumes it.
+  const capture = await main.evaluateHandle(path => {
+    const original = window.fetch, replies = new Map();
+    window.fetch = (input, init) => {
+      const pending = original.call(window, input, init);
+      if (input instanceof Request && input.method === 'POST' && new URL(input.url).pathname === path) {
+        const key = input.headers.get('idempotency-key');
+        if (key) replies.set(key, pending.then(response => response.clone().json()).catch(() => null));
+      }
+      return pending;
+    };
+    return { replies, restore() { window.fetch = original; } };
+  }, endpoint);
+  let result, body;
+  try {
+    [result] = await Promise.all([
+      main.waitForResponse(value => new URL(value.url()).pathname === endpoint && value.request().method() === 'POST' && value.request().postDataJSON().operation === operation),
+      target.locator('button[type=submit]').click(),
+    ]);
+    body = await capture.evaluate(({ replies }, key) => replies.get(key), result.request().postDataJSON().idempotencyKey);
+    assert(body, scrub('ADVISORY_SAVE_RESPONSE ' + operation + ': missing or invalid response JSON'));
+  } finally {
+    await capture.evaluate(value => value.restore());
+    await capture.dispose();
+  }
   const code = typeof body.code === 'string' && /^[A-Z0-9_]{1,100}$/.test(body.code) ? body.code : 'NO_PUBLIC_ERROR_CODE';
   assert.equal(result.status(), 200, operation + ' must persist through the real authenticated application (' + code + ')');
   assert.equal(body.persisted, true);

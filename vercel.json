@@ -33,6 +33,10 @@
   },
   "crons": [
     {
+      "path": "/api/cron/developer-callbacks",
+      "schedule": "* * * * *"
+    },
+    {
       "path": "/api/cron/newsletter",
       "schedule": "*/5 * * * *"
     },

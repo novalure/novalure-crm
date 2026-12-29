@@ -2,6 +2,7 @@ const candidateOrigin = "http://127.0.0.1:3000";
 const allowedCandidateRefs = [
   "refs/heads/codex/evelyn-crm-package4-integration",
   "refs/heads/codex/crm-outlook-main-integration-20261126",
+  "refs/heads/codex/developer-callback-release-20261229",
 ];
 const candidateWorkflowPath = "novalure/novalure-crm/.github/workflows/livegang-e2e.yml";
 const enquiryPath = "/api/public/website-sales/enquiry";
