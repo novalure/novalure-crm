@@ -7,7 +7,10 @@ import { pollVapiCall, startVapiCall, vapiConfigured } from "../src/lib/develope
 const api = "https://api.vapi.ai/call";
 const assistantId = randomUUID(), phoneNumberId = randomUUID(), outputId = randomUUID(), callId = randomUUID();
 const number = "+353890110123"; // ComReg's reserved drama range. All HTTP is mocked.
+const ids = { en: assistantId, de: randomUUID(), es: randomUUID() };
 const env = {
+  DEVELOPER_CALLBACK_VAPI_DE_ASSISTANT_ID: ids.de,
+  DEVELOPER_CALLBACK_VAPI_ES_ASSISTANT_ID: ids.es,
   NODE_ENV: "test" as const,
   DEVELOPER_CALLBACK_VAPI_API_KEY: "synthetic-only-do-not-use",
   DEVELOPER_CALLBACK_VAPI_ASSISTANT_ID: assistantId,
@@ -47,11 +50,13 @@ function transport(t: TestContext, respond: () => Promise<Response> | Response) 
 }
 
 test("one scheduled request per language pins the assistant, bounds expiry and preserves the fixed overrides", async (t) => {
-  const requests = transport(t, () => Response.json(call, { status: 201 }));
+  let selected = ids.en;
+  const requests = transport(t, () => Response.json({...call, assistantId: selected}, { status: 201 }));
   assert.equal(vapiConfigured(), true);
   for (const [language, name, transparency] of [
     ["en", "English", /AI assistant/], ["de", "German", /KI-Assistenz/], ["es", "Spanish", /inteligencia artificial/],
   ] as const) {
+    selected = ids[language];
     const input = { ...request(), language };
     assert.equal(await startVapiCall(input), callId);
     const { url, init } = requests.at(-1)!;
@@ -67,7 +72,7 @@ test("one scheduled request per language pins the assistant, bounds expiry and p
     assert.match(greeting, /NovaLure/);
     assert.doesNotMatch(greeting, /@|Synthetic|\d/);
     assert.deepEqual(body, {
-      assistantId, assistantVersion: "v5", phoneNumberId, customer: { number },
+      assistantId: ids[language], assistantVersion: language === "en" ? "v6" : "v3", phoneNumberId, customer: { number },
       schedulePlan: { earliestAt: "2026-12-29T10:00:15.000Z", latestAt: "2026-12-29T10:00:59.000Z" },
       assistantOverrides: {
         firstMessageMode: "assistant-speaks-first", firstMessage: greeting,
@@ -82,6 +87,21 @@ test("one scheduled request per language pins the assistant, bounds expiry and p
     });
   }
   assert.equal(requests.length, 3);
+});
+
+test("reconciliation accepts each configured entry voice with the same call and customer", async (t) => {
+  let selected = ids.en;
+  transport(t, () => Response.json({ ...ended, assistantId: selected, artifact: output("interested") }));
+  for (selected of Object.values(ids)) {
+    assert.equal((await pollVapiCall(callId, request()))?.outcome, "interested");
+  }
+});
+
+test("a different language cannot acknowledge dispatch, even within the allowlist", async (t) => {
+  transport(t, () => Response.json(call, { status: 201 }));
+  await assert.rejects(startVapiCall({...request(), language:"de"}), /VAPI_DISPATCH_UNCERTAIN/);
+  process.env.DEVELOPER_CALLBACK_VAPI_DE_ASSISTANT_ID = ids.es;
+  assert.equal(vapiConfigured(), false);
 });
 
 test("Vapi can start only within the chosen Dublin window in winter and summer", async (t) => {
