@@ -10,6 +10,7 @@ const productionHost = "ep-synthetic-production-456-pooler.eu-west-2.aws.neon.te
 const package4Ref = "refs/heads/codex/evelyn-crm-package4-integration";
 const outlookRef = "refs/heads/codex/crm-outlook-main-integration-20261126";
 const callbackRef = "refs/heads/codex/developer-callback-release-20261229";
+const salesMandateRef = "refs/heads/codex/crm-sales-mandate-c1940def";
 const workflowPath = "novalure/novalure-crm/.github/workflows/livegang-e2e.yml";
 
 function profile(ref = package4Ref): NodeJS.ProcessEnv {
@@ -45,6 +46,13 @@ test("only the complete local Actions profile yields public target coordinates",
   }
   const optionalOwner = profile(); delete optionalOwner.NOVALURE_QA_MIGRATION_DATABASE_HOST;
   assert.ok(studioEnquiryCandidateBinding(optionalOwner));
+});
+
+test("Sales mandate QA requires the exact branch and matching workflow", () => {
+  const env = profile(salesMandateRef);
+  assert.equal(studioEnquiryCandidateRequestAllowed(request(), env), true);
+  assert.equal(studioEnquiryCandidateBinding(profile(salesMandateRef + "-other")), null);
+  assert.equal(studioEnquiryCandidateBinding({ ...env, GITHUB_WORKFLOW_REF: `${workflowPath}@${callbackRef}` }), null);
 });
 
 test("only the exact workflow on the selected candidate branch can activate the profile", () => {
