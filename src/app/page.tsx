@@ -2,6 +2,7 @@ import { headers } from "next/headers";
 import type { Metadata } from "next";
 import { PublicCrmLanding } from "@/components/public-crm-landing";
 import { CrmWorkspace } from "@/components/crm-workspace";
+import { pairIssuerProject } from "@/lib/db/bd-sales-owner";
 import { getCrmRequestLanguage } from "@/lib/auth/request-language";
 import { PartnerPortal } from "@/components/partner-portal";
 import { getCoreCrmData } from "@/lib/db/crm-loaders";
@@ -121,6 +122,7 @@ export default async function Home({ searchParams }: HomeProps) {
 
   return (
     <CrmWorkspace
+      salesMandateProject={pairIssuerProject(session)}
       key={session.authIdentityId ?? session.userId}
       coreData={coreData}
       initialLanguage={crmLanguage.language}

@@ -32,6 +32,7 @@ import { isVisibleBusinessRecord, selectVisibleBusinessRecords } from "@/compone
 import { ContactCommandCenter } from "@/components/contact-command-center";
 import { CustomerAccessCockpit } from "@/components/customer-access-cockpit";
 import { WebsiteSalesServiceActorPanel } from "@/components/website-sales-service-actor-panel";
+import { SalesMandate } from "@/components/bd-sales-mandate";
 import { PartnerCooperationWorkspace } from "@/components/partner-cooperation-workspace";
 import { DailyQueueBoard } from "@/components/daily-queue-board";
 import { DashboardOverview } from "@/components/dashboard-overview";
@@ -1181,6 +1182,7 @@ type CrmWorkspaceProps = {
   sessionProductRole: ProductRole;
   sessionRole: WorkspaceRole;
   sessionUserId: string;
+  salesMandateProject?: string;
   sessionUserName: string;
   sessionWorkspace: {
     activeCalendarProvider?: CalendarProviderChoice;
@@ -2921,6 +2923,7 @@ function InternalWorkspaceView({
 }
 
 export function CrmWorkspace({
+  salesMandateProject,
   coreData: suppliedCoreData,
   initialLanguage = defaultLanguage,
   initialLanguagePreference = "auto",
@@ -4933,6 +4936,13 @@ export function CrmWorkspace({
 
             {visibleActiveSection === "customerAccess" ? (
               <>
+              {salesMandateProject && activeProject?.id === salesMandateProject &&
+                activeWorkspace.id === sessionWorkspace.id && workspaceContext.operatingModel === "novalure_internal" &&
+                sessionRole === "owner" && sessionUserId && scopeHydrated && !projectScopeInvalid &&
+                hasAppPermission(sessionRole, "crm:write") && hasProductCapability(sessionProductRole, "settings:manage") ? (
+                <SalesMandate key={`${sessionUserId}:${activeWorkspace.id}:${activeProject.id}:${activeProject.name}`}
+                  actor={sessionUserId} workspace={activeWorkspace.id} project={activeProject.id} name={activeProject.name} />
+              ) : null}
               <WebsiteSalesServiceActorPanel
                 key={`${sessionUserId}:${sessionWorkspace.id}:${activeWorkspace.id}:${sessionRole}:${sessionProductRole}:${workspaceContext.operatingModel}:${activeProjectId ?? "all"}`}
                 workspaceId={activeWorkspace.id} actorId={sessionUserId} sessionWorkspaceId={sessionWorkspace.id}
