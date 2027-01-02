@@ -123,7 +123,7 @@ begin
   and p.status='Aktiv' and r.can_read and r.can_edit_deals
   and u.status='active' and u.role='agent' and u.product_role='novalure_operator'
   and a.id=c.workload_actor_id and a.id<>u.id and a.status='active' and a.role='agent' and a.product_role='novalure_operator'
-  and w.identity_id='EVELYN_CRM_AUTONOMOUS_INTERNAL_IDENTITY' and w.environment='production'
+  and w.identity_id='EVELYN_CRM_BD_SALES_INTERNAL_IDENTITY' and w.environment='production'
   and w.custom_environment_id is null and not w.disabled and not w.kill_switch_active
   and w.revoked_at is null and w.not_before<=clock_timestamp()
   and (w.expires_at is null or w.expires_at>clock_timestamp())

@@ -1,3 +1,5 @@
+-- Pair provisioning reserves only the SALES namespace. The shared workload CHECK,
+-- UNIQUE and existing OIDC lookup remain intact. No registration is authorized.
 -- INACTIVE. Reviewed owner transaction only, after bd_sales_registrar.sql.
 -- Requires independent, complete DBA visibility and prequalified RLS/ACLs.
 -- No roles, grants, sessions, invitations, workload or Task are installed here.
@@ -126,15 +128,23 @@ declare
   b record; c record; n jsonb:=to_jsonb(new); o jsonb:=to_jsonb(old);
   creating boolean; returning_pair boolean;
   registering boolean:=tg_table_name='crm_autonomous_workloads' and tg_op='INSERT'
-    and n->>'identity_id'='EVELYN_CRM_AUTONOMOUS_INTERNAL_IDENTITY';
+    and n->>'identity_id'='EVELYN_CRM_BD_SALES_INTERNAL_IDENTITY';
 begin
+  -- Never repurpose a different principal, or let the pair escape its
+  -- dedicated registration by renaming it. Disabling remains possible.
+  if tg_table_name='crm_autonomous_workloads' and tg_op='UPDATE'
+    and (n->>'identity_id'='EVELYN_CRM_BD_SALES_INTERNAL_IDENTITY'
+      or o->>'identity_id'='EVELYN_CRM_BD_SALES_INTERNAL_IDENTITY')
+    and (n->>'identity_id') is distinct from (o->>'identity_id') then
+    raise exception 'BD_SALES_IDENTITY_IMMUTABLE';
+  end if;
   -- The AFTER INSERT guard runs even for writers outside manage_pair.
   -- Serialize before reading the pair, including when no pair yet exists.
   if registering then
     if current_setting('transaction_isolation')<>'read committed' then
       raise exception 'BD_SALES_FRESH_SNAPSHOT_REQUIRED';
     end if;
-    perform pg_advisory_xact_lock(hashtextextended('crm:workload:EVELYN_CRM_AUTONOMOUS_INTERNAL_IDENTITY',0));
+    perform pg_advisory_xact_lock(hashtextextended('crm:workload:EVELYN_CRM_BD_SALES_INTERNAL_IDENTITY',0));
   end if;
   select p.*,m.workspace_id,m.project_id,m.authority_reference,m.valid_until,r.returned_in into b
     from bd_sales_private.actor_pair p join bd_sales_private.actor_mandate m using(singleton)
@@ -143,11 +153,12 @@ begin
      (n->>'identity_purpose' in ('bd_sales_workload','bd_sales_recipient')
        or o->>'identity_purpose' in ('bd_sales_workload','bd_sales_recipient')) then
     if not found or tg_op<>'INSERT' then raise exception 'BD_SALES_AUTH_IMMUTABLE';end if;
+  elsif not found and registering then raise exception 'BD_SALES_MANDATE_REQUIRED';
   elsif not found then return null;
   end if;
   -- A registration that waited for provisioning cannot take the reserved
   -- identity with a different actor and fall through the unrelated-row path.
-  if registering and b.returned_in is null and n->>'actor_user_id' is distinct from b.worker::text then
+  if registering and (b.returned_in is not null or n->>'actor_user_id' is distinct from b.worker::text) then
     raise exception 'BD_SALES_WORKLOAD_RESERVED';
   end if;
   creating:=b.created_in=pg_current_xact_id_if_assigned() and b.returned_in is null and clock_timestamp()<b.valid_until;
@@ -197,7 +208,7 @@ begin
       then raise exception 'BD_SALES_ORIGIN';end if;
     if tg_table_name='crm_autonomous_workloads' then
       if (new.actor_user_id=b.worker and new.id=c.workload_id and new.environment='production'
-        and new.identity_id='EVELYN_CRM_AUTONOMOUS_INTERNAL_IDENTITY' and new.custom_environment_id is null
+        and new.identity_id='EVELYN_CRM_BD_SALES_INTERNAL_IDENTITY' and new.custom_environment_id is null
         and not new.disabled and not new.kill_switch_active and new.revoked_at is null)
         is true then return null;end if;
     elsif (new.actor_user_id=b.recipient and new.id=c.grant_id and new.workload_id=c.workload_id
@@ -277,9 +288,9 @@ begin
     if not found or clock_timestamp()>=m.valid_until then raise exception 'BD_SALES_TARGET';end if;
     -- Same transaction lock as guard_pair. Keep EXISTS a separate statement
     -- so READ COMMITTED observes a registration that committed while waiting.
-    perform pg_advisory_xact_lock(hashtextextended('crm:workload:EVELYN_CRM_AUTONOMOUS_INTERNAL_IDENTITY',0));
+    perform pg_advisory_xact_lock(hashtextextended('crm:workload:EVELYN_CRM_BD_SALES_INTERNAL_IDENTITY',0));
     if exists(select from public.crm_autonomous_workloads
-      where identity_id='EVELYN_CRM_AUTONOMOUS_INTERNAL_IDENTITY')
+      where identity_id='EVELYN_CRM_BD_SALES_INTERNAL_IDENTITY')
       then raise exception 'BD_SALES_WORKLOAD_ALREADY_BOUND';end if;
     insert into bd_sales_private.actor_pair(singleton) values(true) returning * into strict b;
     if b.worker=m.owner_actor or b.recipient=m.owner_actor then raise exception 'BD_SALES_ACTOR_CONFLICT';end if;
