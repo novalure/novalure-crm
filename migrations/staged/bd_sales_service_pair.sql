@@ -225,6 +225,15 @@ begin
   raise exception 'BD_SALES_PAIR_SCOPE';
 end $guard$;
 revoke all on function bd_sales_private.guard_pair() from public;
+-- Serialize RETURN against the guarded registration without UPDATE for the provisioner.
+create function bd_sales_private.lock_return_pair() returns void
+language plpgsql security definer set search_path=pg_catalog,pg_temp set row_security=on as $return_lock$
+begin
+  perform 1 from bd_sales_private.actor_pair where singleton for update;
+  if not found then raise exception 'BD_SALES_NO_PAIR'; end if;
+end $return_lock$;
+revoke all on function bd_sales_private.lock_return_pair() from public;
+grant execute on function bd_sales_private.lock_return_pair() to bd_sales_pair_owner;
 -- Respective table owner section. Existing service guards remain in place.
 create trigger bd_sales_identity_guard after insert or update or delete on public.auth_identities
   for each row execute function bd_sales_private.guard_pair();
@@ -268,24 +277,15 @@ begin
   select * into strict m from bd_sales_private.actor_mandate
     where authority_reference=p_reference and original_digest=p_digest
       and workspace_id=current_setting('app.tenant_id')::uuid and owner_actor=current_setting('app.actor_id')::uuid;
-  select s.expires_at into strict session_end
-    from public.auth_sessions s join public.workspace_users u on u.id=s.workspace_user_id
-      and u.workspace_id=s.workspace_id and u.auth_identity_id=s.auth_identity_id
-    join public.auth_identities i on i.id=u.auth_identity_id
-    join public.workspaces w on w.id=u.workspace_id
-    where s.id=p_session and s.workspace_id=m.workspace_id and u.id=m.owner_actor
-      and u.role='owner' and u.status='active' and w.operating_model='novalure_internal'
-      and i.identity_purpose='human' and i.credential_state='active' and i.disabled_at is null
-      and s.revoked_at is null and s.mfa_verified_at is not null and s.expires_at>clock_timestamp()
-    for share of s,u,i,w;
+  if current_user<>'bd_sales_pair_owner'
+    or m.project_id is distinct from 'f7d83c6b-d08d-4d73-b822-1f1c0b4733d2'::uuid
+  then raise exception 'BD_SALES_OPERATOR';end if;
+  session_end:=bd_sales_private.lock_pair_session(p_session,p_action,m.authority_reference::uuid,m.original_digest);
   if p_action='PROVISION' then
     if not exists(select from bd_sales_private.mandate_readback
       where singleton and guard_xid=m.guard_xid and guard_xid<>pg_current_xact_id())
     then raise exception 'BD_SALES_READBACK_REQUIRED'; end if;
-    perform 1 from public.projects where workspace_id=m.workspace_id and id=m.project_id
-      and status='Aktiv' and division='REAL_ESTATE_GROWTH' and data_classification='NOVALURE_INTERNAL'
-      and data_purpose='crm_sales' for share;
-    if not found or clock_timestamp()>=m.valid_until then raise exception 'BD_SALES_TARGET';end if;
+    if clock_timestamp()>=m.valid_until then raise exception 'BD_SALES_TARGET';end if;
     -- Same transaction lock as guard_pair. Keep EXISTS a separate statement
     -- so READ COMMITTED observes a registration that committed while waiting.
     perform pg_advisory_xact_lock(hashtextextended('crm:workload:EVELYN_CRM_BD_SALES_INTERNAL_IDENTITY',0));
@@ -313,7 +313,8 @@ begin
       values(gen_random_uuid(),m.workspace_id,m.project_id,b.recipient,true,true,false,false,false,'{}'::jsonb);
     if not found or clock_timestamp()>=m.valid_until then raise exception 'BD_SALES_PERMISSION';end if;
   else
-    select * into strict b from bd_sales_private.actor_pair for update;
+    perform bd_sales_private.lock_return_pair();
+    select * into strict b from bd_sales_private.actor_pair where singleton;
     if exists(select from public.crm_autonomous_access_grants where actor_user_id in(b.recipient,b.worker)
        and (not disabled or revoked_at is null))
        or exists(select from public.crm_autonomous_workloads where actor_user_id in(b.recipient,b.worker)
