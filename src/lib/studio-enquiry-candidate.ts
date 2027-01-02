@@ -3,6 +3,7 @@ const allowedCandidateRefs = [
   "refs/heads/codex/evelyn-crm-package4-integration",
   "refs/heads/codex/crm-outlook-main-integration-20261126",
   "refs/heads/codex/developer-callback-release-20261229",
+  "refs/heads/codex/crm-sales-pair-74eb76ea",
   "refs/heads/codex/crm-sales-mandate-c1940def",
 ];
 const candidateWorkflowPath = "novalure/novalure-crm/.github/workflows/livegang-e2e.yml";

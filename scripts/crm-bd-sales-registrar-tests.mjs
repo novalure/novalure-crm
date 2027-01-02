@@ -96,14 +96,30 @@ try{
     insert into projects values ('${proj}','${ws}','NOVALURE_INTERNAL','Aktiv');
     insert into workspace_users values ('${owner}','${ws}','active','agent','novalure_operator'),('${actor}','${ws}','active','agent','novalure_operator');
     insert into project_pipeline_permissions values ('${ws}','${proj}','${owner}',true,true);
-    insert into crm_autonomous_workloads values ('${workload}','${ws}','${actor}','EVELYN_CRM_AUTONOMOUS_INTERNAL_IDENTITY','production',null,false,false,null,now(),null);
+    insert into crm_autonomous_workloads values ('${workload}','${ws}','${actor}','EVELYN_CRM_BD_SALES_INTERNAL_IDENTITY','production',null,false,false,null,now(),null);
     insert into crm_autonomous_access_grants values ('${grant}','${ws}','${proj}','${source}','${owner}','${workload}',
       'sales.delegate','${delegatedTaskId}','${delegationPublicKey}','REAL_INTERNAL_OPERATIONS','Task','SALES','crm-autonomous-access-v2','CREATE','DEPARTMENT',null,'{}','{status}','{title}',
       '{crm.tasks.read,crm.tasks.create}',false,null,now(),now()+interval '1 hour');
     insert into bd_sales_private.claim values ('${ws}','${key}','${source}','${grant}','${workload}','${owner}','${proj}','${ep}','${runtime}',
       '${hash("synthetic")}','${"a".repeat(40)}','${"b".repeat(40)}','${fingerprint}','${approval}',now(),now()+interval '15 minutes',null,
       '${actor}','sales.delegate','${delegatedTaskId}','${delegationPublicKey}');`);
-  if(process.argv[3]==="--expiry-only"){
+  // An otherwise identical legacy principal must never satisfy the SALES binding.
+  if (process.argv[3] === "--identity-only") {
+    await admin.query("begin");
+    try {
+      await admin.query("update crm_autonomous_workloads set identity_id=$1 where id=$2",["EVELYN_CRM_AUTONOMOUS_INTERNAL_IDENTITY",workload]);
+      await admin.query("set local role fixture_worker");
+      await admin.query("select set_config('app.tenant_id',$1,true),set_config('app.actor_id',$2,true)",[ws,owner]);
+      const read=async()=> (await admin.query("select bd_sales_private.begin_read($1,$2,$3,$4,'Ensure',$5) as binding",
+        [ws,key,approval,randomUUID(),Date.now()+60000])).rows[0].binding;
+      assert.equal(await read(),null);
+      await admin.query("reset role");
+      await admin.query("update crm_autonomous_workloads set identity_id=$1 where id=$2",["EVELYN_CRM_BD_SALES_INTERNAL_IDENTITY",workload]);
+      await admin.query("set local role fixture_worker");
+      assert.ok((await read()).auditReference);
+    } finally { await admin.query("rollback"); }
+    console.log("SALES_ONLY_IDENTITY_OK");
+  } else if(process.argv[3]==="--expiry-only"){
     for(const table of ["crm_autonomous_access_grants","crm_autonomous_workloads"]){
       await admin.query("begin");
       try{
