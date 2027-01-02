@@ -54,6 +54,7 @@ grant bd_sales_mandate_lock_owner to neondb_owner with set true, inherit false, 
 set local role bd_sales_mandate_lock_owner;
 drop function public.bd_sales_lock_owner_session(uuid,uuid,timestamptz) restrict;
 drop function bd_sales_private.lock_original(uuid,uuid,text,text) restrict;
+drop function bd_sales_private.lock_pair_session(uuid,text,uuid,text) restrict;
 drop function bd_sales_private.require_lock_profile() restrict;
 reset role;
 revoke bd_sales_mandate_lock_owner from neondb_owner granted by neondb_owner restrict;
@@ -131,7 +132,7 @@ drop function bd_sales_private.manage_pair(uuid,text,text,text) restrict;
 drop table bd_sales_private.actor_return,bd_sales_private.actor_pair,
   bd_sales_private.mandate_readback,bd_sales_private.actor_mandate,
   bd_sales_private.acceptance,bd_sales_private.audit,bd_sales_private.claim restrict;
-drop function bd_sales_private.guard_pair(),bd_sales_private.check_guard_xid(),
+drop function bd_sales_private.lock_return_pair(),bd_sales_private.guard_pair(),bd_sales_private.check_guard_xid(),
   bd_sales_private.guard_commit(),bd_sales_private.begin_read(uuid,text,text,uuid,text,bigint),
   bd_sales_private.accept_once(uuid,uuid),bd_sales_private.guard() restrict;
 drop schema bd_sales_private restrict;

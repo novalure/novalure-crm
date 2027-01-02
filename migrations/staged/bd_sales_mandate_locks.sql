@@ -82,7 +82,7 @@ grant select(id,workspace_id,status,division,data_classification,data_purpose),u
 -- write barrier even if another permissive UPDATE policy applies.
 -- Do not enable/disable RLS globally. Scope the permissive row path to this pair.
 -- Misty 2a204ed0. Four shared identity tables have no RLS. Never change
--- their global policies. Only the two static, scoped functions can exercise
+-- their global policies. Only the three static, scoped functions can exercise
 -- these privileges. Deny real updates even if they affect zero rows.
 -- Install as the table administrator, not the lock owner. No dynamic runtime SQL.
 create function bd_sales_private.reject_lock_update() returns trigger
@@ -192,6 +192,59 @@ begin
 end $profile$;
 revoke all on function bd_sales_private.require_lock_profile() from public;
 
+-- Only the isolated pair definer can invoke this fixed owner check.
+-- Return still needs a current MFA session even if the project is inactive.
+create function bd_sales_private.lock_pair_session(p_session uuid,p_action text,p_reference uuid,p_digest text)
+returns timestamptz language plpgsql volatile security definer
+set search_path=pg_catalog,pg_temp set row_security=on as $pairlock$
+declare session_end timestamptz;
+begin
+  perform bd_sales_private.require_lock_profile();
+  if p_action is null or p_action not in ('PROVISION','RETURN')
+    or current_setting('app.tenant_id')::uuid is distinct from '8b8d996e-5b6a-4a9d-9a8e-0b91c6b89101'::uuid
+    or current_setting('transaction_isolation')<>'read committed'
+  then raise exception 'BD_SALES_OPERATOR';end if;
+  if p_action='PROVISION' then
+    if p_session is not null then raise exception 'BD_SALES_NO_SESSION_INPUT';end if;
+    select s.id into strict p_session from public.crm_command_receipts r
+      join public.auth_sessions s on s.workspace_id=r.workspace_id and s.workspace_user_id=r.actor_user_id
+        and encode(sha256(convert_to(s.id::text,'UTF8')),'hex')=r.response->>'sessionDigest'
+      where r.id=p_reference and r.actor_user_id=current_setting('app.actor_id')::uuid
+        and r.workspace_id='8b8d996e-5b6a-4a9d-9a8e-0b91c6b89101'
+        and r.project_id='f7d83c6b-d08d-4d73-b822-1f1c0b4733d2'
+        and r.operation='bd_sales.pair.authorize' and r.response->>'originalDigest'=p_digest
+      for share of s,r;
+  end if;
+  select s.expires_at into strict session_end
+    from public.auth_sessions s join public.workspace_users u on u.id=s.workspace_user_id
+      and u.workspace_id=s.workspace_id and u.auth_identity_id=s.auth_identity_id
+    join public.auth_identities i on i.id=u.auth_identity_id
+    join public.workspaces w on w.id=u.workspace_id
+    where s.id=p_session and s.workspace_id=current_setting('app.tenant_id')::uuid and u.id=current_setting('app.actor_id')::uuid
+      and u.role='owner' and u.status='active' and w.operating_model='novalure_internal'
+      and i.identity_purpose='human' and i.credential_state='active' and i.disabled_at is null
+      and s.revoked_at is null and s.mfa_verified_at<=clock_timestamp() and s.expires_at>clock_timestamp()
+    for share of s,u,i,w;
+  if p_action='PROVISION' then
+    perform 1 from public.crm_command_receipts r where r.id=p_reference
+      and r.workspace_id='8b8d996e-5b6a-4a9d-9a8e-0b91c6b89101'
+      and r.project_id='f7d83c6b-d08d-4d73-b822-1f1c0b4733d2'
+      and r.actor_user_id=current_setting('app.actor_id')::uuid
+      and r.operation='bd_sales.pair.authorize' and r.response->>'originalDigest'=p_digest
+      and r.response->>'sessionDigest'=encode(sha256(convert_to(p_session::text,'UTF8')),'hex') for share;
+    if not found then raise exception 'BD_SALES_OWNER_SESSION';end if;
+    perform 1 from public.projects where workspace_id=current_setting('app.tenant_id')::uuid and id='f7d83c6b-d08d-4d73-b822-1f1c0b4733d2'::uuid
+      and status='Aktiv' and division='REAL_ESTATE_GROWTH' and data_classification='NOVALURE_INTERNAL'
+      and data_purpose='crm_sales' for share;
+    if not found then raise exception 'BD_SALES_TARGET';end if;
+  end if;
+  perform bd_sales_private.require_lock_profile();
+  if session_end is null or session_end<=clock_timestamp() then raise exception 'BD_SALES_OWNER_EXPIRED';end if;
+  return session_end;
+end $pairlock$;
+revoke all on function bd_sales_private.lock_pair_session(uuid,text,uuid,text) from public;
+grant execute on function bd_sales_private.lock_pair_session(uuid,text,uuid,text) to bd_sales_pair_owner;
+
 create function public.bd_sales_lock_owner_session(p_session uuid,p_identity uuid,p_until timestamptz)
 returns timestamptz language plpgsql volatile security definer set search_path=pg_catalog,pg_temp set row_security=on as $fn$
 declare valid_to timestamptz;
@@ -265,11 +318,14 @@ begin
   if exists (
     select from pg_catalog.pg_proc p
     cross join lateral pg_catalog.aclexplode(coalesce(p.proacl,pg_catalog.acldefault('f',p.proowner))) e
-    where p.oid in ('public.bd_sales_lock_owner_session(uuid,uuid,timestamptz)'::regprocedure,
+    where p.oid in ('bd_sales_private.lock_pair_session(uuid,text,uuid,text)'::regprocedure,
+                    'public.bd_sales_lock_owner_session(uuid,uuid,timestamptz)'::regprocedure,
                     'bd_sales_private.lock_original(uuid,uuid,text,text)'::regprocedure,
                     'bd_sales_private.require_lock_profile()'::regprocedure,
                     'bd_sales_private.reject_lock_update()'::regprocedure)
       and e.grantee<>p.proowner and not (
+        p.oid='bd_sales_private.lock_pair_session(uuid,text,uuid,text)'::regprocedure
+        and e.grantee='bd_sales_pair_owner'::regrole and not e.is_grantable) and not (
         p.oid='public.bd_sales_lock_owner_session(uuid,uuid,timestamptz)'::regprocedure
         and e.grantee='novalure_tenant_app'::regrole and not e.is_grantable)
   ) then raise exception 'unexpected mandate function privilege'; end if;
@@ -324,6 +380,16 @@ with items as (
   union all
   select 'private_function',f.oid,jsonb_build_array(f.proowner,f.proacl,pg_get_functiondef(f.oid))
     from pg_proc f where f.pronamespace='bd_sales_private'::regnamespace and f.prokind='f'
+  union all
+  select 'metadata',c.oid,jsonb_build_array(c.relowner,c.relrowsecurity,c.relforcerowsecurity,coalesce(c.relacl,acldefault('r',c.relowner)),
+    (select jsonb_agg(jsonb_build_array(attnum,attname,attacl) order by attnum)
+       from pg_attribute where attrelid=c.oid and attnum>0 and not attisdropped),
+    (select jsonb_agg(to_jsonb(p) order by p.oid) from pg_policy p where polrelid=c.oid))
+  from pg_class c where c.oid in ('public.crm_autonomous_workloads'::regclass,
+    'public.crm_autonomous_access_grants'::regclass,'public.project_pipeline_permissions'::regclass)
+  union all
+  select 'metadata_edge',m.oid,to_jsonb(m) from pg_auth_members m
+    where m.roleid=to_regrole('crm_autonomous_metadata_owner')
   union all
   select 'admin',p.edge,to_jsonb(p)||to_jsonb(m) from bd_sales_private.lock_admin_pin p
     join pg_auth_members m on p.edge=m.oid
