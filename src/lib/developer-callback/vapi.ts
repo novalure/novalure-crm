@@ -26,18 +26,22 @@ const notes = {
 const configuration = z.object({
   token: z.string().regex(/^[!-~]{16,4096}$/),
   assistantId: uuid,
+  germanId: uuid,
+  spanishId: uuid,
   phoneNumberId: uuid,
   outputId: uuid,
 });
 
 function config() {
   const parsed = configuration.safeParse({
+    germanId: process.env.DEVELOPER_CALLBACK_VAPI_DE_ASSISTANT_ID,
+    spanishId: process.env.DEVELOPER_CALLBACK_VAPI_ES_ASSISTANT_ID,
     token: process.env.DEVELOPER_CALLBACK_VAPI_API_KEY,
     assistantId: process.env.DEVELOPER_CALLBACK_VAPI_ASSISTANT_ID,
     phoneNumberId: process.env.DEVELOPER_CALLBACK_VAPI_PHONE_NUMBER_ID,
     outputId: process.env.DEVELOPER_CALLBACK_VAPI_OUTPUT_ID,
   });
-  if (!parsed.success) throw new Error("VAPI_NOT_CONFIGURED");
+  if (!parsed.success || new Set([parsed.data.assistantId, parsed.data.germanId, parsed.data.spanishId]).size !== 3) throw new Error("VAPI_NOT_CONFIGURED");
   return parsed.data;
 }
 
@@ -98,9 +102,10 @@ const callIdentity = z.object({
   customer: z.object({ number: phone }),
 });
 
-function matchesCall(raw: unknown, cfg: ReturnType<typeof config>, number: string) {
+function matchesCall(raw: unknown, cfg: ReturnType<typeof config>, number: string, expectedId?: string) {
   const call = callIdentity.safeParse(raw);
-  if (call.success && call.data.assistantId === cfg.assistantId && call.data.phoneNumberId === cfg.phoneNumberId &&
+  if (call.success && (expectedId ? call.data.assistantId === expectedId :
+      [cfg.assistantId, cfg.germanId, cfg.spanishId].includes(call.data.assistantId)) && call.data.phoneNumberId === cfg.phoneNumberId &&
       call.data.customer.number === number) return call.data.id;
   return null;
 }
@@ -134,8 +139,10 @@ export async function startVapiCall(request: CallbackRequest): Promise<string> {
   if (attempted.has(key)) throw new Error("VAPI_ALREADY_ATTEMPTED");
   attempted.set(key, expiry);
 
+  // Never take a provider ID from form data. Pin the reviewed versions for the three entry voices.
+  const assistantId = { en: cfg.assistantId, de: cfg.germanId, es: cfg.spanishId }[language];
   const body = JSON.stringify({
-    assistantId: cfg.assistantId, assistantVersion: "v5", phoneNumberId: cfg.phoneNumberId,
+    assistantId, assistantVersion: language === "en" ? "v6" : "v3", phoneNumberId: cfg.phoneNumberId,
     schedulePlan: { earliestAt: new Date(earliest).toISOString(), latestAt: new Date(latest).toISOString() },
     customer: { number },
     assistantOverrides: {
@@ -151,7 +158,7 @@ export async function startVapiCall(request: CallbackRequest): Promise<string> {
       },
     },
   });
-  const id = matchesCall(await requestCall(cfg.token, { body }), cfg, number);
+  const id = matchesCall(await requestCall(cfg.token, { body }), cfg, number, assistantId);
   if (!id) throw new Error("VAPI_DISPATCH_UNCERTAIN");
   return id;
 }

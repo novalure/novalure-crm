@@ -86,6 +86,8 @@ test("developer callback credentials and configuration remain conditional and se
     ["CRM_CALLBACK_WORKSPACE_ID", "configuration"],
     ["DEVELOPER_CALLBACK_VAPI_API_KEY", "secret"],
     ["DEVELOPER_CALLBACK_VAPI_ASSISTANT_ID", "configuration"],
+    ["DEVELOPER_CALLBACK_VAPI_DE_ASSISTANT_ID", "configuration"],
+    ["DEVELOPER_CALLBACK_VAPI_ES_ASSISTANT_ID", "configuration"],
     ["DEVELOPER_CALLBACK_VAPI_OUTPUT_ID", "configuration"],
     ["DEVELOPER_CALLBACK_VAPI_PHONE_NUMBER_ID", "configuration"],
     ["NOVALURE_AI_CALLBACK_ENABLED", "configuration"],
