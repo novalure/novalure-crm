@@ -48,6 +48,13 @@ test("only the complete local Actions profile yields public target coordinates",
   assert.ok(studioEnquiryCandidateBinding(optionalOwner));
 });
 
+test("Sales pair QA accepts only the new exact branch with its own workflow", () => {
+  const ref = "refs/heads/codex/crm-sales-pair-74eb76ea";
+  assert.equal(studioEnquiryCandidateRequestAllowed(request(), profile(ref)), true);
+  assert.equal(studioEnquiryCandidateBinding(profile(ref + "-other")), null);
+  assert.equal(studioEnquiryCandidateBinding({ ...profile(ref), GITHUB_WORKFLOW_REF: workflowPath + "@" + salesMandateRef }), null);
+});
+
 test("Sales mandate QA requires the exact branch and matching workflow", () => {
   const env = profile(salesMandateRef);
   assert.equal(studioEnquiryCandidateRequestAllowed(request(), env), true);
